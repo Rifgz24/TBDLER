@@ -29,7 +29,7 @@ Requests resolve metadata through a server-side `ndus` session cookie pool so cr
 
 | Area | Details |
 |---|---|
-| Link parsing | Supports 18 TeraBox mirror domains (`/s/...` and `?surl=...`), single link or batch input up to 10 links per request, plus optional share passcodes. |
+| Link parsing | Supports 26 TeraBox mirror domains (`/s/...` and `?surl=...`), extracts links from copied app/chat text, supports single link or batch input up to 10 links per request, plus optional share passcodes. |
 | Folder explorer | Nested folder navigation with breadcrumbs, live search, category filter chips, sorting, List and Gallery Grid views, total folder size, and selection size counter. |
 | Media preview | 3-layer video player (CDN Fast, 2 MB chunked Relay, and HLS via `hls.js`) with `.srt`/`.vtt` subtitles (auto-detected from the folder or uploaded locally); fullscreen photo viewer with zoom, adjacent preloading, and keyboard arrows; inline audio player and fullscreen PDF/text reader. |
 | Downloads & export | Default authenticated proxy downloads with real filename paths for IDM interception; folder-preserving ZIP downloads via `fflate`; scannable QR codes; copy-ready commands for IDM, Aria2, cURL, and VLC. |

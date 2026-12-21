@@ -3,11 +3,18 @@ import type { FileCategory, ParsedTeraBoxLink } from "./types";
 export const TERABOX_SHARE_DOMAINS = [
   "terabox.com",
   "terabox.app",
+  "terabox.fun",
+  "terabox.club",
+  "terabox.link",
   "1024terabox.com",
   "1024tera.com",
+  "1024tera.co",
   "teraboxapp.com",
   "teraboxlink.com",
+  "teraboxlink.me",
   "terasharelink.com",
+  "terasharefile.com",
+  "terashareus.com",
   "terafileshare.com",
   "freeterabox.com",
   "nephobox.com",
@@ -19,9 +26,11 @@ export const TERABOX_SHARE_DOMAINS = [
   "dubox.com",
   "teraboxurl.com",
   "teraboxshare.com",
+  "teraboxdl.com",
 ] as const;
 
 const SHORT_CODE_REGEX = /^[A-Za-z0-9_-]{6,64}$/;
+const EMBEDDED_URL_REGEX = /https?:\/\/[^\s"'<>()]+/i;
 
 export function isKnownTeraBoxHost(hostname: string): boolean {
   const normalized = hostname.toLowerCase().replace(/\.$/, "");
@@ -34,9 +43,15 @@ export function parseTeraBoxUrl(raw: string): ParsedTeraBoxLink | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  const candidate = /^https?:\/\//i.test(trimmed)
-    ? trimmed
-    : `https://${trimmed}`;
+  // Extract URL if user pasted share text from Telegram/TeraBox mobile app
+  const embeddedMatch = trimmed.match(EMBEDDED_URL_REGEX);
+  const extracted = embeddedMatch
+    ? embeddedMatch[0].replace(/[.,;!?]+$/, "")
+    : trimmed;
+
+  const candidate = /^https?:\/\//i.test(extracted)
+    ? extracted
+    : `https://${extracted}`;
 
   let parsed: URL;
   try {
@@ -54,10 +69,12 @@ export function parseTeraBoxUrl(raw: string): ParsedTeraBoxLink | null {
   }
 
   let shortCode: string | null = null;
+  let fromPathShort = false;
 
   const pathMatch = parsed.pathname.match(/\/s\/([A-Za-z0-9_-]{6,64})/);
   if (pathMatch) {
     shortCode = pathMatch[1];
+    fromPathShort = true;
   } else {
     const surl = parsed.searchParams.get("surl")?.trim();
     if (surl && SHORT_CODE_REGEX.test(surl)) {
@@ -69,10 +86,13 @@ export function parseTeraBoxUrl(raw: string): ParsedTeraBoxLink | null {
     return null;
   }
 
-  const surlParam = shortCode.startsWith("1") ? shortCode.slice(1) : shortCode;
+  // Only strip the leading "1" prefix when extracted from /s/1... path links.
+  // Query-based ?surl=... already carries the raw surl parameter.
+  const surlParam =
+    fromPathShort && shortCode.startsWith("1") ? shortCode.slice(1) : shortCode;
 
   return {
-    originalUrl: trimmed,
+    originalUrl: extracted,
     host: parsed.hostname.toLowerCase(),
     shortCode,
     surlParam,

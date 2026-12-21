@@ -31,6 +31,14 @@ describe("TeraBox domain & URL parser", () => {
     const parsed = parseTeraBoxUrl("teraboxlink.com/sharing/link?surl=XyZ987654");
     expect(parsed).not.toBeNull();
     expect(parsed?.surlParam).toBe("XyZ987654");
+
+    // Preserve leading "1" when already in ?surl= query format
+    const queryWithOne = parseTeraBoxUrl("https://dm.terabox.com/sharing/link?surl=1KeepLeadingOne");
+    expect(queryWithOne?.surlParam).toBe("1KeepLeadingOne");
+
+    // Extract embedded URL from copied chat/app text and newer mirror domains
+    const fromText = parseTeraBoxUrl("Watch now: https://terasharefile.com/s/1SingleFile99!");
+    expect(fromText?.surlParam).toBe("SingleFile99");
   });
 
   it("rejects non-TeraBox URLs and invalid short codes", () => {

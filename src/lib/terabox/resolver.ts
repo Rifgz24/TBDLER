@@ -350,10 +350,17 @@ function mapTeraBoxErrno(errno: number, errmsg?: string): TeraBoxResolveError {
       false
     );
   }
+  if (errno === -21) {
+    return new TeraBoxResolveError(
+      "NOT_FOUND",
+      "This TeraBox share link was deleted, canceled, or expired (errno -21). Verify the link still opens on terabox.com.",
+      false
+    );
+  }
   if (errno === 105 || errno === 400142 || errno === -1 || errno === 115 || errno === 145) {
     return new TeraBoxResolveError(
       "NOT_FOUND",
-      "TeraBox rejected the share link (errno 105: link expired, removed, or invalid session token).",
+      `TeraBox rejected the share link (errno ${errno}: link expired, removed, or invalid session token).`,
       errno === 105
     );
   }
@@ -517,7 +524,10 @@ async function resolveWithCookie(
         dir: input.dir,
         pwd: input.pwd,
       });
-      if (payload.errno === 105 && input.shortCode !== input.surlParam) {
+      if (
+        (payload.errno === 105 || payload.errno === -21) &&
+        input.shortCode !== input.surlParam
+      ) {
         payload = await callShareList(fastMeta, input.shortCode, {
           dir: input.dir,
           pwd: input.pwd,
@@ -529,12 +539,16 @@ async function resolveWithCookie(
       }
 
       const mapped = mapTeraBoxErrno(payload.errno, payload.errmsg);
-      if (!mapped.retryable) throw mapped;
-      // Cached jsToken expired or rejected: evict and fall through to fresh HTML fetch
+      if (mapped.code === "PASSWORD_REQUIRED") throw mapped;
+      // Evict cached token and fall through to fresh share-page redirect fetch
       sessionTokenCache.delete(cookieSlotId);
     } catch (err) {
       if (err instanceof TeraBoxResolveError) {
-        if (err.code === "COOKIE_UNAVAILABLE" || err.code === "RATE_LIMITED" || !err.retryable) {
+        if (
+          err.code === "COOKIE_UNAVAILABLE" ||
+          err.code === "RATE_LIMITED" ||
+          err.code === "PASSWORD_REQUIRED"
+        ) {
           sessionTokenCache.delete(cookieSlotId);
           throw err;
         }
@@ -569,11 +583,21 @@ async function resolveWithCookie(
       });
 
       if (
-        payload.errno === 105 &&
+        (payload.errno === 105 || payload.errno === -21) &&
         input.shortCode &&
         input.shortCode !== meta.effectiveSurl
       ) {
         payload = await callShareList(meta, input.shortCode, {
+          dir: input.dir,
+          pwd: input.pwd,
+        });
+      }
+
+      if (
+        (payload.errno === 105 || payload.errno === -21) &&
+        !meta.effectiveSurl.startsWith("1")
+      ) {
+        payload = await callShareList(meta, `1${meta.effectiveSurl}`, {
           dir: input.dir,
           pwd: input.pwd,
         });
