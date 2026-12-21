@@ -1,0 +1,17 @@
+{
+  "name": "TBDLER: TeraBox Downloader",
+  "short_name": "TBDLER",
+  "description": "Resolve TeraBox share links, browse folders, stream HLS videos, and export direct downloads.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0066cc",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
