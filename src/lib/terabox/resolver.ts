@@ -76,6 +76,7 @@ interface RawShareListItem {
 
 interface RawShareListResponse {
   errno?: number;
+  code?: number;
   errmsg?: string;
   title?: string;
   share_id?: string | number;
@@ -84,6 +85,14 @@ interface RawShareListResponse {
   sign?: string;
   timestamp?: string | number;
   list?: RawShareListItem[];
+}
+
+interface RawShareDownloadResponse {
+  errno?: number;
+  code?: number;
+  errmsg?: string;
+  list?: Array<{ fs_id?: string | number; dlink?: string }>;
+  dlink?: string;
 }
 
 export function extractJsTokenFromHtml(html: string): string {
@@ -313,8 +322,12 @@ async function fetchSharePageMetadata(
 
   const jsToken = extractJsTokenFromHtml(html);
   const dpLogId = extractRegex(html, [/dp-logid=([0-9]+)/i, /"dpLogId"\s*:\s*"([0-9]+)"/i]);
-  const shareId = extractRegex(html, [/"shareid"\s*:\s*(\d+)/i, /"share_id"\s*:\s*"?(\d+)"?/i]);
-  const uk = extractRegex(html, [/"uk"\s*:\s*"?(\d+)"?/i, /"share_uk"\s*:\s*"?(\d+)"?/i]);
+  const shareId = extractRegex(html, [/"share_id"\s*:\s*"?(\d+)"?/i, /"shareid"\s*:\s*"?(\d+)"?/i]);
+  const uk = extractRegex(html, [
+    /"share_id"\s*:\s*"?\d+"?\s*,\s*"uk"\s*:\s*"?([1-9]\d*)"?/i,
+    /"shareid"\s*:\s*"?\d+"?\s*,\s*"uk"\s*:\s*"?([1-9]\d*)"?/i,
+    /"share_uk"\s*:\s*"?([1-9]\d*)"?/i,
+  ]);
   const sign = extractRegex(html, [/"sign"\s*:\s*"([a-zA-Z0-9]+)"/i]);
   const timestamp = extractRegex(html, [/"timestamp"\s*:\s*(\d+)/i]);
   const rawTitle = extractRegex(html, [/<title>([^<]+)<\/title>/i])
@@ -433,17 +446,89 @@ async function callShareList(
   return (await res.json()) as RawShareListResponse;
 }
 
-function buildResultFromPayload(
+async function fetchShareDownloadLinks(
+  meta: SharePageMetadata,
+  context: { shareId: string; uk: string; sign: string; timestamp: string; fsIds: string[] },
+  cookieSlotId: number
+): Promise<Map<string, string>> {
+  const resolved = new Map<string, string>();
+  if (!context.shareId || !context.uk || !context.sign || !context.timestamp || context.fsIds.length === 0) {
+    return resolved;
+  }
+
+  const params = new URLSearchParams({
+    app_id: "250528",
+    web: "1",
+    channel: "dubox",
+    clienttype: "0",
+    sign: context.sign,
+    timestamp: context.timestamp,
+    primaryid: context.shareId,
+    shareid: context.shareId,
+    uk: context.uk,
+    product: "share",
+    nozip: "0",
+    fid_list: `[${context.fsIds.join(",")}]`,
+  });
+  if (meta.jsToken) params.set("jsToken", meta.jsToken);
+  if (meta.dpLogId) params.set("dp-logid", meta.dpLogId);
+
+  const dlUrl = `${meta.effectiveHost}/share/download?${params.toString()}`;
+  try {
+    const res = await fetch(dlUrl, {
+      method: "GET",
+      headers: {
+        "User-Agent": BROWSER_USER_AGENT,
+        Accept: "application/json, text/plain, */*",
+        "Accept-Language": "en-US,en;q=0.9",
+        "X-Requested-With": "XMLHttpRequest",
+        Origin: meta.effectiveHost,
+        Referer: `${meta.effectiveHost}/sharing/link?surl=${encodeURIComponent(meta.effectiveSurl)}`,
+        Cookie: meta.mergedCookie,
+      },
+      cache: "no-store",
+    });
+
+    if (!res.ok) return resolved;
+    const data = (await res.json()) as RawShareDownloadResponse;
+    if ((data.errno && data.errno !== 0) || (data.code && data.code !== 0)) {
+      console.warn("[tbdler:resolve] /share/download rejected", {
+        host: meta.effectiveHost,
+        errno: data.errno ?? data.code,
+        errmsg: data.errmsg,
+        slotId: cookieSlotId,
+      });
+      return resolved;
+    }
+
+    if (Array.isArray(data.list)) {
+      for (const entry of data.list) {
+        if (entry.fs_id && entry.dlink) {
+          resolved.set(String(entry.fs_id), entry.dlink);
+        }
+      }
+    } else if (data.dlink && context.fsIds.length === 1) {
+      resolved.set(context.fsIds[0], data.dlink);
+    }
+  } catch {
+    // non-fatal; caller checks whether any links were resolved
+  }
+
+  return resolved;
+}
+
+async function buildResultFromPayload(
   payload: RawShareListResponse,
   meta: SharePageMetadata,
   input: { originalUrl: string; shortCode: string; dir?: string },
   cookieSlotId: number
-): ResolveShareResult {
+): Promise<ResolveShareResult> {
   const rawList = Array.isArray(payload.list) ? payload.list : [];
   if (rawList.length === 0 && !input.dir) {
     console.warn("[tbdler:resolve] empty list from upstream", {
       host: meta.effectiveHost,
-      errno: payload.errno,
+      errno: payload.errno ?? payload.code,
+      errmsg: payload.errmsg,
       keys: Object.keys(payload),
       slotId: cookieSlotId,
     });
@@ -454,13 +539,32 @@ function buildResultFromPayload(
     );
   }
 
-  const uk = String(payload.uk ?? meta.uk ?? "");
-  const shareId = String(payload.share_id ?? payload.shareid ?? meta.shareId ?? "");
-  const sign = String(payload.sign ?? meta.sign ?? "");
-  const timestamp = String(payload.timestamp ?? meta.timestamp ?? "");
+  const uk = String(payload.uk || meta.uk || "");
+  const shareId = String(payload.share_id || payload.shareid || meta.shareId || "");
+  const sign = String(payload.sign || meta.sign || "");
+  const timestamp = String(payload.timestamp || meta.timestamp || "");
 
-  const items = rawList.map((item) =>
-    normalizeRawItem(item, {
+  // If TeraBox omitted inline `dlink` (common on single-file/archive shares),
+  // resolve them via /share/download using the share page's sign and timestamp.
+  const missingDlinkIds = rawList
+    .filter((item) => String(item.isdir ?? "0") !== "1" && !item.dlink && item.fs_id)
+    .map((item) => String(item.fs_id));
+
+  let downloadedLinks = new Map<string, string>();
+  if (missingDlinkIds.length > 0 && sign && timestamp && shareId && uk) {
+    downloadedLinks = await fetchShareDownloadLinks(
+      meta,
+      { shareId, uk, sign, timestamp, fsIds: missingDlinkIds.slice(0, 50) },
+      cookieSlotId
+    );
+  }
+
+  const items = rawList.map((item) => {
+    const mergedRaw =
+      !item.dlink && item.fs_id && downloadedLinks.has(String(item.fs_id))
+        ? { ...item, dlink: downloadedLinks.get(String(item.fs_id)) }
+        : item;
+    return normalizeRawItem(mergedRaw, {
       apiBase: meta.effectiveHost,
       uk,
       shareId,
@@ -468,8 +572,8 @@ function buildResultFromPayload(
       sign,
       timestamp,
       cookieSlotId,
-    })
-  );
+    });
+  });
 
   // An expired or invalid ndus cookie still gets errno=0 metadata from /share/list
   // but omits `dlink` on every file. Fail this cookie slot immediately.
@@ -544,21 +648,19 @@ async function resolveWithCookie(
         });
       }
 
-      if (!payload.errno || payload.errno === 0) {
-        return buildResultFromPayload(payload, fastMeta, input, cookieSlotId);
+      const fastErrno = payload.errno ?? payload.code;
+      if (!fastErrno || fastErrno === 0) {
+        return await buildResultFromPayload(payload, fastMeta, input, cookieSlotId);
       }
 
-      const mapped = mapTeraBoxErrno(payload.errno, payload.errmsg);
+      const mapped = mapTeraBoxErrno(fastErrno, payload.errmsg);
       if (mapped.code === "PASSWORD_REQUIRED") throw mapped;
       // Evict cached token and fall through to fresh share-page redirect fetch
       sessionTokenCache.delete(cookieSlotId);
     } catch (err) {
       if (err instanceof TeraBoxResolveError) {
-        if (
-          err.code === "COOKIE_UNAVAILABLE" ||
-          err.code === "RATE_LIMITED" ||
-          err.code === "PASSWORD_REQUIRED"
-        ) {
+        // When fast-path lacks sign/timestamp for /share/download, fall through to fresh page fetch
+        if (err.code === "RATE_LIMITED" || err.code === "PASSWORD_REQUIRED") {
           sessionTokenCache.delete(cookieSlotId);
           throw err;
         }
@@ -613,25 +715,26 @@ async function resolveWithCookie(
         });
       }
 
-      if (typeof payload.errno === "number" && payload.errno !== 0) {
+      const listErrno = payload.errno ?? payload.code;
+      if (typeof listErrno === "number" && listErrno !== 0) {
         console.warn("[tbdler:resolve] upstream errno", {
           host: meta.effectiveHost,
-          errno: payload.errno,
+          errno: listErrno,
           errmsg: payload.errmsg,
           slotId: cookieSlotId,
         });
-        const mapped = mapTeraBoxErrno(payload.errno, payload.errmsg);
+        const mapped = mapTeraBoxErrno(listErrno, payload.errmsg);
         if (mapped.code === "RATE_LIMITED") {
           throw mapped;
         }
-        if (payload.errno === 105 || payload.errno === -21) {
+        if (listErrno === 105 || listErrno === -21) {
           lastHostErr = mapped;
           continue;
         }
         throw mapped;
       }
 
-      const result = buildResultFromPayload(payload, meta, input, cookieSlotId);
+      const result = await buildResultFromPayload(payload, meta, input, cookieSlotId);
 
       // Save working jsToken & merged cookies for fast 1-hop follow-up requests
       sessionTokenCache.set(cookieSlotId, {
