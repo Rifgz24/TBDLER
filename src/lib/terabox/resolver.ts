@@ -25,6 +25,25 @@ const STREAM_TIERS = [
   { label: "360p", height: 360, type: "M3U8_AUTO_360" },
 ] as const;
 
+const SESSION_TOKEN_TTL_MS = 10 * 60 * 1000;
+const RESOLVE_CACHE_TTL_MS = 3 * 60 * 1000;
+
+interface CachedSessionToken {
+  jsToken: string;
+  dpLogId: string;
+  effectiveHost: string;
+  mergedCookie: string;
+  expiresAt: number;
+}
+
+interface CachedResolveResult {
+  data: ResolveShareResult;
+  expiresAt: number;
+}
+
+const sessionTokenCache = new Map<number, CachedSessionToken>();
+const resolveResultCache = new Map<string, CachedResolveResult>();
+
 interface SharePageMetadata {
   jsToken: string;
   dpLogId: string;
@@ -61,6 +80,8 @@ interface RawShareListResponse {
   share_id?: string | number;
   shareid?: string | number;
   uk?: string | number;
+  sign?: string;
+  timestamp?: string | number;
   list?: RawShareListItem[];
 }
 
@@ -401,6 +422,69 @@ async function callShareList(
   return (await res.json()) as RawShareListResponse;
 }
 
+function buildResultFromPayload(
+  payload: RawShareListResponse,
+  meta: SharePageMetadata,
+  input: { originalUrl: string; shortCode: string; dir?: string },
+  cookieSlotId: number
+): ResolveShareResult {
+  const rawList = Array.isArray(payload.list) ? payload.list : [];
+  if (rawList.length === 0 && !input.dir) {
+    throw new TeraBoxResolveError(
+      "NOT_FOUND",
+      "No files were found in this TeraBox share link.",
+      false
+    );
+  }
+
+  const uk = String(payload.uk ?? meta.uk ?? "");
+  const shareId = String(payload.share_id ?? payload.shareid ?? meta.shareId ?? "");
+  const sign = String(payload.sign ?? meta.sign ?? "");
+  const timestamp = String(payload.timestamp ?? meta.timestamp ?? "");
+
+  const items = rawList.map((item) =>
+    normalizeRawItem(item, {
+      apiBase: meta.effectiveHost,
+      uk,
+      shareId,
+      jsToken: meta.jsToken,
+      sign,
+      timestamp,
+      cookieSlotId,
+    })
+  );
+
+  // An expired or invalid ndus cookie still gets errno=0 metadata from /share/list
+  // but omits `dlink` on every file. Fail this cookie slot immediately.
+  const hasRegularFiles = items.some((it) => !it.isDir);
+  const hasAnyDownloadLink = items.some((it) => !it.isDir && Boolean(it.proxyUrl));
+  if (hasRegularFiles && !hasAnyDownloadLink) {
+    throw new TeraBoxResolveError(
+      "COOKIE_UNAVAILABLE",
+      "TeraBox session cookie returned files without download links (cookie invalid or expired).",
+      true
+    );
+  }
+
+  const inferredTitle =
+    payload.title?.trim() ||
+    meta.title ||
+    (items.length === 1 ? items[0].name : `TeraBox Share (${input.shortCode})`);
+
+  return {
+    inputUrl: input.originalUrl,
+    shortUrl: input.shortCode,
+    shareId,
+    uk,
+    title: inferredTitle,
+    dir: input.dir || "/",
+    items,
+    hasMore: rawList.length >= 100,
+    provider: "cookie-pool",
+    resolvedAt: new Date().toISOString(),
+  };
+}
+
 async function resolveWithCookie(
   input: {
     originalUrl: string;
@@ -412,6 +496,53 @@ async function resolveWithCookie(
   cookieHeader: string,
   cookieSlotId: number
 ): Promise<ResolveShareResult> {
+  // Fast path: reuse cached jsToken for this cookie slot (skips 160 KB HTML download!)
+  const cachedSession = sessionTokenCache.get(cookieSlotId);
+  if (cachedSession && cachedSession.expiresAt > Date.now()) {
+    const fastMeta: SharePageMetadata = {
+      jsToken: cachedSession.jsToken,
+      dpLogId: cachedSession.dpLogId,
+      shareId: "",
+      uk: "",
+      sign: "",
+      timestamp: "",
+      title: "",
+      effectiveHost: cachedSession.effectiveHost,
+      effectiveSurl: input.surlParam,
+      mergedCookie: cachedSession.mergedCookie,
+    };
+
+    try {
+      let payload = await callShareList(fastMeta, input.surlParam, {
+        dir: input.dir,
+        pwd: input.pwd,
+      });
+      if (payload.errno === 105 && input.shortCode !== input.surlParam) {
+        payload = await callShareList(fastMeta, input.shortCode, {
+          dir: input.dir,
+          pwd: input.pwd,
+        });
+      }
+
+      if (!payload.errno || payload.errno === 0) {
+        return buildResultFromPayload(payload, fastMeta, input, cookieSlotId);
+      }
+
+      const mapped = mapTeraBoxErrno(payload.errno, payload.errmsg);
+      if (!mapped.retryable) throw mapped;
+      // Cached jsToken expired or rejected: evict and fall through to fresh HTML fetch
+      sessionTokenCache.delete(cookieSlotId);
+    } catch (err) {
+      if (err instanceof TeraBoxResolveError) {
+        if (err.code === "COOKIE_UNAVAILABLE" || err.code === "RATE_LIMITED" || !err.retryable) {
+          sessionTokenCache.delete(cookieSlotId);
+          throw err;
+        }
+      }
+      sessionTokenCache.delete(cookieSlotId);
+    }
+  }
+
   let lastHostErr: TeraBoxResolveError | null = null;
 
   for (const hostBase of TERABOX_API_HOSTS) {
@@ -437,7 +568,6 @@ async function resolveWithCookie(
         pwd: input.pwd,
       });
 
-      // Fallback if TeraBox expects the original shortCode (with leading '1')
       if (
         payload.errno === 105 &&
         input.shortCode &&
@@ -451,6 +581,9 @@ async function resolveWithCookie(
 
       if (typeof payload.errno === "number" && payload.errno !== 0) {
         const mapped = mapTeraBoxErrno(payload.errno, payload.errmsg);
+        if (mapped.code === "RATE_LIMITED") {
+          throw mapped;
+        }
         if (payload.errno === 105) {
           lastHostErr = mapped;
           continue;
@@ -458,68 +591,36 @@ async function resolveWithCookie(
         throw mapped;
       }
 
-      const rawList = Array.isArray(payload.list) ? payload.list : [];
-      if (rawList.length === 0 && !input.dir) {
-        throw new TeraBoxResolveError(
-          "NOT_FOUND",
-          "No files were found in this TeraBox share link.",
-          false
-        );
-      }
+      const result = buildResultFromPayload(payload, meta, input, cookieSlotId);
 
-      const uk = String(payload.uk ?? meta.uk ?? "");
-      const shareId = String(payload.share_id ?? payload.shareid ?? meta.shareId ?? "");
+      // Save working jsToken & merged cookies for fast 1-hop follow-up requests
+      sessionTokenCache.set(cookieSlotId, {
+        jsToken: meta.jsToken,
+        dpLogId: meta.dpLogId,
+        effectiveHost: meta.effectiveHost,
+        mergedCookie: meta.mergedCookie,
+        expiresAt: Date.now() + SESSION_TOKEN_TTL_MS,
+      });
 
-      const items = rawList.map((item) =>
-        normalizeRawItem(item, {
-          apiBase: meta.effectiveHost,
-          uk,
-          shareId,
-          jsToken: meta.jsToken,
-          sign: meta.sign,
-          timestamp: meta.timestamp,
-          cookieSlotId,
-        })
-      );
-
-      // An expired or invalid ndus cookie still gets errno=0 metadata from /share/list
-      // but omits `dlink` on every file. Treat that as a cookie failure so the pool
-      // immediately fails over to the next healthy cookie in the same request.
-      const hasRegularFiles = items.some((it) => !it.isDir);
-      const hasAnyDownloadLink = items.some((it) => !it.isDir && Boolean(it.proxyUrl));
-      if (hasRegularFiles && !hasAnyDownloadLink) {
-        throw new TeraBoxResolveError(
-          "COOKIE_UNAVAILABLE",
-          "TeraBox session cookie returned files without download links (cookie invalid or expired).",
-          true
-        );
-      }
-
-      const inferredTitle =
-        payload.title?.trim() ||
-        meta.title ||
-        (items.length === 1 ? items[0].name : `TeraBox Share (${input.shortCode})`);
-
-      return {
-        inputUrl: input.originalUrl,
-        shortUrl: input.shortCode,
-        shareId,
-        uk,
-        title: inferredTitle,
-        dir: input.dir || "/",
-        items,
-        hasMore: rawList.length >= 100,
-        provider: "cookie-pool",
-        resolvedAt: new Date().toISOString(),
-      };
+      return result;
     } catch (err) {
-      if (err instanceof TeraBoxResolveError && !err.retryable) {
-        throw err;
+      if (err instanceof TeraBoxResolveError) {
+        // Do NOT waste time retrying 3 mirror hosts with an invalid/throttled cookie!
+        if (
+          !err.retryable ||
+          err.code === "COOKIE_UNAVAILABLE" ||
+          err.code === "RATE_LIMITED"
+        ) {
+          throw err;
+        }
+        lastHostErr = err;
+        continue;
       }
-      lastHostErr =
-        err instanceof TeraBoxResolveError
-          ? err
-          : new TeraBoxResolveError("UPSTREAM_ERROR", "Unexpected error contacting TeraBox.", true);
+      lastHostErr = new TeraBoxResolveError(
+        "UPSTREAM_ERROR",
+        "Unexpected error contacting TeraBox.",
+        true
+      );
     }
   }
 
@@ -616,6 +717,12 @@ export async function resolveTeraBoxLink(options: {
     );
   }
 
+  const cacheKey = `${parsed.surlParam}::${options.dir || "/"}::${options.pwd || ""}`;
+  const cachedResult = resolveResultCache.get(cacheKey);
+  if (cachedResult && cachedResult.expiresAt > Date.now()) {
+    return cachedResult.data;
+  }
+
   const pool = getSharedCookiePool();
   const attempts = Math.max(pool.size, 0);
   let lastError: TeraBoxResolveError | null = null;
@@ -637,6 +744,16 @@ export async function resolveTeraBoxLink(options: {
         slot.id
       );
       pool.markSuccess(slot.id);
+
+      if (resolveResultCache.size > 200) {
+        const oldestKey = resolveResultCache.keys().next().value;
+        if (oldestKey) resolveResultCache.delete(oldestKey);
+      }
+      resolveResultCache.set(cacheKey, {
+        data: result,
+        expiresAt: Date.now() + RESOLVE_CACHE_TTL_MS,
+      });
+
       return result;
     } catch (err) {
       const resolvedErr =

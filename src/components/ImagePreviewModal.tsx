@@ -29,7 +29,7 @@ export function ImagePreviewModal({
 }: ImagePreviewModalProps) {
   const backBtnRef = useRef<HTMLButtonElement | null>(null);
   const [sourceStep, setSourceStep] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [fullLoaded, setFullLoaded] = useState(false);
   const [zoomed, setZoomed] = useState(false);
 
   const item =
@@ -37,11 +37,14 @@ export function ImagePreviewModal({
       ? images[activeIndex]
       : null;
 
+  // Prefer fast 302 CDN redirect first, then server relay, then thumbnail fallback
   const candidateUrls = useMemo(() => {
     if (!item) return [];
     const list: string[] = [];
-    if (item.proxyUrl) list.push(`${item.proxyUrl}&inline=1`);
-    if (item.dlink) list.push(item.dlink);
+    if (item.proxyUrl) {
+      list.push(`${item.proxyUrl}&inline=1&redirect=1`);
+      list.push(`${item.proxyUrl}&inline=1`);
+    }
     if (item.thumbnail) list.push(item.thumbnail);
     return list;
   }, [item]);
@@ -49,9 +52,25 @@ export function ImagePreviewModal({
   useEffect(() => {
     if (!item) return;
     setSourceStep(0);
-    setLoading(true);
+    setFullLoaded(false);
     setZoomed(false);
   }, [item?.fsId, item?.path, item]);
+
+  // Preload adjacent photos in the background so Next/Prev feels instant
+  useEffect(() => {
+    if (activeIndex === null || images.length <= 1 || !fullLoaded) return;
+    const neighborIndices = [
+      (activeIndex + 1) % images.length,
+      (activeIndex - 1 + images.length) % images.length,
+    ];
+    for (const idx of neighborIndices) {
+      const neighbor = images[idx];
+      if (neighbor?.proxyUrl) {
+        const preloader = new window.Image();
+        preloader.src = `${neighbor.proxyUrl}&inline=1&redirect=1`;
+      }
+    }
+  }, [activeIndex, images, fullLoaded]);
 
   useEffect(() => {
     if (!item) return;
@@ -81,6 +100,7 @@ export function ImagePreviewModal({
   const activeSrc = candidateUrls[sourceStep] ?? null;
   const failedAll = sourceStep >= candidateUrls.length;
   const hasMultiple = images.length > 1;
+  const instantThumb = item.thumbnail && item.thumbnail !== activeSrc ? item.thumbnail : null;
 
   function goPrev() {
     if (activeIndex === null || !hasMultiple) return;
@@ -167,20 +187,33 @@ export function ImagePreviewModal({
             type="button"
             onClick={goPrev}
             aria-label="Previous image"
-            className="fixed left-3 top-1/2 z-10 inline-flex min-h-[48px] min-w-[48px] -translate-y-1/2 items-center justify-center rounded-full bg-[#1d1d1f]/90 text-[#f5f5f7] border border-[#38383a] transition-colors hover:bg-[#2c2c2e]"
+            className="fixed left-3 top-1/2 z-10 inline-flex min-h-[48px] min-w-[48px] -translate-y-1/2 items-center justify-center rounded-full border border-[#38383a] bg-[#1d1d1f]/90 text-[#f5f5f7] transition-colors hover:bg-[#2c2c2e]"
           >
             <ChevronLeftIcon width={22} height={22} />
           </button>
         )}
 
-        {loading && !failedAll && (
+        {/* Instant thumbnail placeholder while full-resolution image loads */}
+        {!fullLoaded && !failedAll && instantThumb && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={instantThumb}
+            alt=""
+            aria-hidden="true"
+            width={850}
+            height={600}
+            className="pointer-events-none absolute max-h-[calc(100%-2rem)] max-w-[calc(100%-2rem)] object-contain opacity-90"
+          />
+        )}
+
+        {!fullLoaded && !failedAll && (
           <div
             role="status"
             aria-live="polite"
-            className="pointer-events-none absolute inset-0 flex items-center justify-center"
+            className="pointer-events-none fixed bottom-5 left-1/2 z-10 -translate-x-1/2"
           >
-            <p className="rounded-full bg-[#1d1d1f] px-4 py-2 text-xs font-medium text-[#f5f5f7] border border-[#38383a]">
-              Loading full image...
+            <p className="rounded-full border border-[#38383a] bg-[#1d1d1f]/95 px-4 py-2 text-xs font-medium text-[#f5f5f7]">
+              {instantThumb ? "Loading HD..." : "Loading image..."}
             </p>
           </div>
         )}
@@ -193,14 +226,14 @@ export function ImagePreviewModal({
             alt={item.name}
             width={1600}
             height={1200}
-            onLoad={() => setLoading(false)}
+            onLoad={() => setFullLoaded(true)}
             onError={() => {
-              setLoading(true);
+              setFullLoaded(false);
               setSourceStep((step) => step + 1);
             }}
             onClick={() => setZoomed((z) => !z)}
-            className={`select-none transition-opacity ${
-              loading ? "opacity-0" : "opacity-100"
+            className={`relative z-[1] select-none transition-opacity duration-150 ${
+              fullLoaded ? "opacity-100" : "opacity-0"
             } ${
               zoomed
                 ? "h-auto w-auto max-w-none cursor-zoom-out"
@@ -220,7 +253,7 @@ export function ImagePreviewModal({
                 type="button"
                 onClick={() => {
                   setSourceStep(0);
-                  setLoading(true);
+                  setFullLoaded(false);
                 }}
                 className="min-h-[44px] rounded-full bg-[#2c2c2e] px-4 text-xs font-medium text-[#f5f5f7] hover:bg-[#3a3a3c]"
               >
@@ -245,7 +278,7 @@ export function ImagePreviewModal({
             type="button"
             onClick={goNext}
             aria-label="Next image"
-            className="fixed right-3 top-1/2 z-10 inline-flex min-h-[48px] min-w-[48px] -translate-y-1/2 items-center justify-center rounded-full bg-[#1d1d1f]/90 text-[#f5f5f7] border border-[#38383a] transition-colors hover:bg-[#2c2c2e]"
+            className="fixed right-3 top-1/2 z-10 inline-flex min-h-[48px] min-w-[48px] -translate-y-1/2 items-center justify-center rounded-full border border-[#38383a] bg-[#1d1d1f]/90 text-[#f5f5f7] transition-colors hover:bg-[#2c2c2e]"
           >
             <ChevronRightIcon width={22} height={22} />
           </button>

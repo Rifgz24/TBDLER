@@ -617,7 +617,7 @@ export function FileExplorer({
                 item.thumbnail && !brokenThumbs.has(item.fsId)
                   ? item.thumbnail
                   : item.category === "image" && item.proxyUrl
-                    ? `${item.proxyUrl}&inline=1`
+                    ? `${item.proxyUrl}&inline=1&redirect=1`
                     : null;
 
               return (
