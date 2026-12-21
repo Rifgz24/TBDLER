@@ -1,5 +1,6 @@
 const ALLOWED_UPSTREAM_HOST_SUFFIXES = [
   "terabox.com",
+  "terabox.app",
   "1024tera.com",
   "1024terabox.com",
   "teraboxcdn.com",

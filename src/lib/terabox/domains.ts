@@ -2,6 +2,7 @@ import type { FileCategory, ParsedTeraBoxLink } from "./types";
 
 export const TERABOX_SHARE_DOMAINS = [
   "terabox.com",
+  "terabox.app",
   "1024terabox.com",
   "1024tera.com",
   "teraboxapp.com",

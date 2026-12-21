@@ -12,7 +12,11 @@ import {
 const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
 
-const TERABOX_API_BASE = "https://www.1024terabox.com";
+const TERABOX_API_HOSTS = [
+  "https://dm.terabox.com",
+  "https://dm.terabox.app",
+  "https://www.1024terabox.com",
+] as const;
 
 const STREAM_TIERS = [
   { label: "1080p", height: 1080, type: "M3U8_AUTO_1080" },
@@ -29,6 +33,9 @@ interface SharePageMetadata {
   sign: string;
   timestamp: string;
   title: string;
+  effectiveHost: string;
+  effectiveSurl: string;
+  mergedCookie: string;
 }
 
 interface RawShareListItem {
@@ -49,6 +56,7 @@ interface RawShareListItem {
 
 interface RawShareListResponse {
   errno?: number;
+  errmsg?: string;
   title?: string;
   share_id?: string | number;
   shareid?: string | number;
@@ -56,14 +64,18 @@ interface RawShareListResponse {
   list?: RawShareListItem[];
 }
 
-function buildUpstreamHeaders(cookieHeader: string, referer = `${TERABOX_API_BASE}/`): HeadersInit {
-  return {
-    "User-Agent": BROWSER_USER_AGENT,
-    Accept: "application/json, text/plain, */*",
-    "Accept-Language": "en-US,en;q=0.9",
-    Referer: referer,
-    Cookie: cookieHeader,
-  };
+export function extractJsTokenFromHtml(html: string): string {
+  const patterns = [
+    /fn%28%22([^%"'\s]{20,512})%22%29/i,
+    /fn\("([^"'\s]{20,512})"\)/i,
+    /jsToken["']?\s*[:=]\s*["']([^"'\s]{20,512})["']/i,
+    /window\.jsToken\s*=\s*["']([^"'\s]{20,512})["']/i,
+  ];
+  for (const regex of patterns) {
+    const match = html.match(regex);
+    if (match?.[1]) return match[1];
+  }
+  return "";
 }
 
 function extractRegex(source: string, patterns: RegExp[]): string {
@@ -74,7 +86,45 @@ function extractRegex(source: string, patterns: RegExp[]): string {
   return "";
 }
 
+function mergeCookies(baseCookieHeader: string, setCookieHeaders: string[]): string {
+  const cookieMap = new Map<string, string>();
+
+  for (const part of baseCookieHeader.split(";")) {
+    const trimmed = part.trim();
+    const eq = trimmed.indexOf("=");
+    if (eq > 0) {
+      cookieMap.set(trimmed.slice(0, eq).trim(), trimmed.slice(eq + 1).trim());
+    }
+  }
+
+  for (const raw of setCookieHeaders) {
+    const firstPair = raw.split(";")[0]?.trim() ?? "";
+    const eq = firstPair.indexOf("=");
+    if (eq > 0) {
+      const key = firstPair.slice(0, eq).trim();
+      const val = firstPair.slice(eq + 1).trim();
+      if (key && key.toLowerCase() !== "ndus") {
+        cookieMap.set(key, val);
+      }
+    }
+  }
+
+  return Array.from(cookieMap.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join("; ");
+}
+
+function readSetCookies(headers: Headers): string[] {
+  const withGetSetCookie = headers as Headers & { getSetCookie?: () => string[] };
+  if (typeof withGetSetCookie.getSetCookie === "function") {
+    return withGetSetCookie.getSetCookie();
+  }
+  const single = headers.get("set-cookie");
+  return single ? [single] : [];
+}
+
 function buildStreamOptions(
+  apiBase: string,
   uk: string,
   shareId: string,
   fsId: string,
@@ -100,7 +150,7 @@ function buildStreamOptions(
     if (jsToken) {
       params.set("jsToken", jsToken);
     }
-    const upstreamUrl = `${TERABOX_API_BASE}/share/streaming?${params.toString()}`;
+    const upstreamUrl = `${apiBase}/share/streaming?${params.toString()}`;
     const token = createProxyToken({
       url: upstreamUrl,
       filename: `${filename}.m3u8`,
@@ -116,7 +166,7 @@ function buildStreamOptions(
 
 function normalizeRawItem(
   raw: RawShareListItem,
-  context: { uk: string; shareId: string; jsToken: string }
+  context: { apiBase: string; uk: string; shareId: string; jsToken: string }
 ): TeraBoxFileItem {
   const name = raw.server_filename || "Unnamed file";
   const isDir = String(raw.isdir ?? "0") === "1";
@@ -143,7 +193,14 @@ function normalizeRawItem(
   let streamQualities: StreamQualityOption[] = [];
   let streamUrl: string | null = null;
   if (!isDir && category === "video") {
-    streamQualities = buildStreamOptions(context.uk, context.shareId, fsId, context.jsToken, name);
+    streamQualities = buildStreamOptions(
+      context.apiBase,
+      context.uk,
+      context.shareId,
+      fsId,
+      context.jsToken,
+      name
+    );
     streamUrl = streamQualities[0]?.url ?? null;
   }
 
@@ -164,12 +221,21 @@ function normalizeRawItem(
 }
 
 async function fetchSharePageMetadata(
-  canonicalUrl: string,
+  hostBase: string,
+  shortCode: string,
+  surlParam: string,
   cookieHeader: string
 ): Promise<SharePageMetadata> {
-  const res = await fetch(canonicalUrl, {
+  const targetUrl = `${hostBase}/sharing/link?surl=${encodeURIComponent(surlParam)}`;
+  const res = await fetch(targetUrl, {
     method: "GET",
-    headers: buildUpstreamHeaders(cookieHeader),
+    headers: {
+      "User-Agent": BROWSER_USER_AGENT,
+      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "Accept-Language": "en-US,en;q=0.9",
+      Referer: `${hostBase}/`,
+      Cookie: cookieHeader,
+    },
     redirect: "follow",
     cache: "no-store",
   });
@@ -191,28 +257,51 @@ async function fetchSharePageMetadata(
   }
 
   const html = await res.text();
+  const mergedCookie = mergeCookies(cookieHeader, readSetCookies(res.headers));
 
-  const jsToken = extractRegex(html, [
-    /fn%28%22([A-F0-9]{20,128})%22%29/i,
-    /jsToken["']?\s*[:=]\s*["']([A-F0-9]{20,128})["']/i,
-    /window\.jsToken\s*=\s*["']([^"']+)["']/i,
-  ]);
+  let effectiveHost = hostBase;
+  let effectiveSurl = surlParam;
+  try {
+    const finalUrl = new URL(res.url || targetUrl);
+    effectiveHost = `${finalUrl.protocol}//${finalUrl.host}`;
+    const redirectedSurl = finalUrl.searchParams.get("surl");
+    if (redirectedSurl) {
+      effectiveSurl = redirectedSurl;
+    }
+  } catch {
+    // keep defaults
+  }
 
+  const jsToken = extractJsTokenFromHtml(html);
   const dpLogId = extractRegex(html, [/dp-logid=([0-9]+)/i, /"dpLogId"\s*:\s*"([0-9]+)"/i]);
   const shareId = extractRegex(html, [/"shareid"\s*:\s*(\d+)/i, /"share_id"\s*:\s*"?(\d+)"?/i]);
   const uk = extractRegex(html, [/"uk"\s*:\s*"?(\d+)"?/i, /"share_uk"\s*:\s*"?(\d+)"?/i]);
   const sign = extractRegex(html, [/"sign"\s*:\s*"([a-zA-Z0-9]+)"/i]);
   const timestamp = extractRegex(html, [/"timestamp"\s*:\s*(\d+)/i]);
-  const title = extractRegex(html, [/<title>([^<]+)<\/title>/i]).replace(/\s*-\s*TeraBox.*$/i, "").trim();
+  const rawTitle = extractRegex(html, [/<title>([^<]+)<\/title>/i])
+    .replace(/\s*-\s*TeraBox.*$/i, "")
+    .trim();
+  const title = rawTitle.startsWith("file(s) including") ? "" : rawTitle;
 
-  return { jsToken, dpLogId, shareId, uk, sign, timestamp, title };
+  return {
+    jsToken,
+    dpLogId,
+    shareId,
+    uk,
+    sign,
+    timestamp,
+    title,
+    effectiveHost,
+    effectiveSurl: effectiveSurl || shortCode,
+    mergedCookie,
+  };
 }
 
-function mapTeraBoxErrno(errno: number): TeraBoxResolveError {
-  if (errno === 400141 || errno === -6 || errno === 4000023 || errno === 9019) {
+function mapTeraBoxErrno(errno: number, errmsg?: string): TeraBoxResolveError {
+  if (errno === 400141 || errno === 4000020 || errno === -6 || errno === 4000023 || errno === 9019) {
     return new TeraBoxResolveError(
       "RATE_LIMITED",
-      "TeraBox rejected or rate-limited the session cookie.",
+      "TeraBox rejected or rate-limited the session cookie (verification required).",
       true
     );
   }
@@ -223,40 +312,33 @@ function mapTeraBoxErrno(errno: number): TeraBoxResolveError {
       false
     );
   }
-  if (errno === 400142 || errno === -1 || errno === 115 || errno === 145) {
+  if (errno === 105 || errno === 400142 || errno === -1 || errno === 115 || errno === 145) {
     return new TeraBoxResolveError(
       "NOT_FOUND",
-      "Share link was removed, expired, or does not exist.",
-      false
+      "TeraBox rejected the share link (errno 105: link expired, removed, or invalid session token).",
+      errno === 105
     );
   }
   return new TeraBoxResolveError(
     "UPSTREAM_ERROR",
-    `TeraBox returned error code ${errno}.`,
+    `TeraBox returned error code ${errno}${errmsg ? `: ${errmsg}` : ""}.`,
     false
   );
 }
 
-async function resolveWithCookie(
-  input: {
-    originalUrl: string;
-    canonicalUrl: string;
-    shortCode: string;
-    surlParam: string;
-    pwd?: string;
-    dir?: string;
-  },
-  cookieHeader: string
-): Promise<ResolveShareResult> {
-  const meta = await fetchSharePageMetadata(input.canonicalUrl, cookieHeader);
-
+async function callShareList(
+  meta: SharePageMetadata,
+  shortUrlValue: string,
+  options: { dir?: string; pwd?: string }
+): Promise<RawShareListResponse> {
   const params = new URLSearchParams({
     app_id: "250528",
     web: "1",
     channel: "dubox",
     clienttype: "0",
-    shorturl: input.surlParam,
-    root: input.dir ? "0" : "1",
+    site_referer: `${meta.effectiveHost}/`,
+    shorturl: shortUrlValue,
+    root: options.dir ? "0" : "1",
     page: "1",
     num: "100",
     order: "name",
@@ -265,13 +347,21 @@ async function resolveWithCookie(
 
   if (meta.jsToken) params.set("jsToken", meta.jsToken);
   if (meta.dpLogId) params.set("dp-logid", meta.dpLogId);
-  if (input.dir) params.set("dir", input.dir);
-  if (input.pwd) params.set("pwd", input.pwd);
+  if (options.dir) params.set("dir", options.dir);
+  if (options.pwd) params.set("pwd", options.pwd);
 
-  const listUrl = `${TERABOX_API_BASE}/share/list?${params.toString()}`;
+  const listUrl = `${meta.effectiveHost}/share/list?${params.toString()}`;
   const res = await fetch(listUrl, {
     method: "GET",
-    headers: buildUpstreamHeaders(cookieHeader, input.canonicalUrl),
+    headers: {
+      "User-Agent": BROWSER_USER_AGENT,
+      Accept: "application/json, text/plain, */*",
+      "Accept-Language": "en-US,en;q=0.9",
+      "X-Requested-With": "XMLHttpRequest",
+      Origin: meta.effectiveHost,
+      Referer: `${meta.effectiveHost}/sharing/link?surl=${encodeURIComponent(shortUrlValue)}&clearCache=1`,
+      Cookie: meta.mergedCookie,
+    },
     cache: "no-store",
   });
 
@@ -291,44 +381,118 @@ async function resolveWithCookie(
     );
   }
 
-  const payload = (await res.json()) as RawShareListResponse;
-  if (typeof payload.errno === "number" && payload.errno !== 0) {
-    throw mapTeraBoxErrno(payload.errno);
+  return (await res.json()) as RawShareListResponse;
+}
+
+async function resolveWithCookie(
+  input: {
+    originalUrl: string;
+    shortCode: string;
+    surlParam: string;
+    pwd?: string;
+    dir?: string;
+  },
+  cookieHeader: string
+): Promise<ResolveShareResult> {
+  let lastHostErr: TeraBoxResolveError | null = null;
+
+  for (const hostBase of TERABOX_API_HOSTS) {
+    try {
+      const meta = await fetchSharePageMetadata(
+        hostBase,
+        input.shortCode,
+        input.surlParam,
+        cookieHeader
+      );
+
+      if (!meta.jsToken) {
+        lastHostErr = new TeraBoxResolveError(
+          "UPSTREAM_ERROR",
+          "Could not extract TeraBox jsToken from share page.",
+          true
+        );
+        continue;
+      }
+
+      let payload = await callShareList(meta, meta.effectiveSurl, {
+        dir: input.dir,
+        pwd: input.pwd,
+      });
+
+      // Fallback if TeraBox expects the original shortCode (with leading '1')
+      if (
+        payload.errno === 105 &&
+        input.shortCode &&
+        input.shortCode !== meta.effectiveSurl
+      ) {
+        payload = await callShareList(meta, input.shortCode, {
+          dir: input.dir,
+          pwd: input.pwd,
+        });
+      }
+
+      if (typeof payload.errno === "number" && payload.errno !== 0) {
+        const mapped = mapTeraBoxErrno(payload.errno, payload.errmsg);
+        if (payload.errno === 105) {
+          lastHostErr = mapped;
+          continue;
+        }
+        throw mapped;
+      }
+
+      const rawList = Array.isArray(payload.list) ? payload.list : [];
+      if (rawList.length === 0 && !input.dir) {
+        throw new TeraBoxResolveError(
+          "NOT_FOUND",
+          "No files were found in this TeraBox share link.",
+          false
+        );
+      }
+
+      const uk = String(payload.uk ?? meta.uk ?? "");
+      const shareId = String(payload.share_id ?? payload.shareid ?? meta.shareId ?? "");
+
+      const items = rawList.map((item) =>
+        normalizeRawItem(item, {
+          apiBase: meta.effectiveHost,
+          uk,
+          shareId,
+          jsToken: meta.jsToken,
+        })
+      );
+
+      const inferredTitle =
+        payload.title?.trim() ||
+        meta.title ||
+        (items.length === 1 ? items[0].name : `TeraBox Share (${input.shortCode})`);
+
+      return {
+        inputUrl: input.originalUrl,
+        shortUrl: input.shortCode,
+        shareId,
+        uk,
+        title: inferredTitle,
+        dir: input.dir || "/",
+        items,
+        hasMore: rawList.length >= 100,
+        provider: "cookie-pool",
+        resolvedAt: new Date().toISOString(),
+      };
+    } catch (err) {
+      if (err instanceof TeraBoxResolveError && !err.retryable) {
+        throw err;
+      }
+      lastHostErr =
+        err instanceof TeraBoxResolveError
+          ? err
+          : new TeraBoxResolveError("UPSTREAM_ERROR", "Unexpected error contacting TeraBox.", true);
+    }
   }
 
-  const rawList = Array.isArray(payload.list) ? payload.list : [];
-  if (rawList.length === 0 && !input.dir) {
-    throw new TeraBoxResolveError(
-      "NOT_FOUND",
-      "No files were found in this TeraBox share link.",
-      false
-    );
-  }
-
-  const uk = String(payload.uk ?? meta.uk ?? "");
-  const shareId = String(payload.share_id ?? payload.shareid ?? meta.shareId ?? "");
-
-  const items = rawList.map((item) =>
-    normalizeRawItem(item, { uk, shareId, jsToken: meta.jsToken })
+  throw (
+    lastHostErr ??
+    new TeraBoxResolveError("UPSTREAM_ERROR", "Failed to resolve TeraBox share link.", true)
   );
-
-  const inferredTitle =
-    payload.title?.trim() ||
-    meta.title ||
-    (items.length === 1 ? items[0].name : `TeraBox Share (${input.shortCode})`);
-
-  return {
-    inputUrl: input.originalUrl,
-    shortUrl: input.shortCode,
-    shareId,
-    uk,
-    title: inferredTitle,
-    dir: input.dir || "/",
-    items,
-    hasMore: rawList.length >= 100,
-    provider: "cookie-pool",
-    resolvedAt: new Date().toISOString(),
-  };
 }
 
 async function resolveWithFallbackApi(input: {
@@ -381,7 +545,12 @@ async function resolveWithFallbackApi(input: {
   const uk = String(data.uk ?? "");
   const shareId = String(data.shareId ?? "");
   const items = rawItems.map((item) =>
-    normalizeRawItem(item, { uk, shareId, jsToken: "" })
+    normalizeRawItem(item, {
+      apiBase: TERABOX_API_HOSTS[0],
+      uk,
+      shareId,
+      jsToken: "",
+    })
   );
 
   return {
@@ -423,7 +592,6 @@ export async function resolveTeraBoxLink(options: {
       const result = await resolveWithCookie(
         {
           originalUrl: parsed.originalUrl,
-          canonicalUrl: parsed.canonicalUrl,
           shortCode: parsed.shortCode,
           surlParam: parsed.surlParam,
           pwd: options.pwd,

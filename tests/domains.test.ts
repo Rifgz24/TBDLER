@@ -6,6 +6,7 @@ import {
   parseBatchLinks,
   parseTeraBoxUrl,
 } from "@/lib/terabox/domains";
+import { extractJsTokenFromHtml } from "@/lib/terabox/resolver";
 
 describe("TeraBox domain & URL parser", () => {
   it("accepts known mirror domains and subdomains", () => {
@@ -61,5 +62,11 @@ describe("TeraBox domain & URL parser", () => {
     expect(formatBytes(0)).toBe("0 B");
     expect(formatBytes(1536)).toBe("1.50 KB");
     expect(formatBytes(1024 * 1024 * 250)).toBe("250 MB");
+  });
+
+  it("extracts 192-char jsToken from encoded TeraBox share page HTML", () => {
+    const token192 = "A".repeat(192);
+    const html = `<script>eval(decodeURIComponent(\`function%20fn%28a%29%7Bwindow.jsToken%20%3D%20a%7D%3Bfn%28%22${token192}%22%29\`))</script>`;
+    expect(extractJsTokenFromHtml(html)).toBe(token192);
   });
 });
