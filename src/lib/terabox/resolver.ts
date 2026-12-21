@@ -52,6 +52,7 @@ interface SharePageMetadata {
   uk: string;
   sign: string;
   timestamp: string;
+  randsk: string;
   title: string;
   effectiveHost: string;
   effectiveSurl: string;
@@ -330,6 +331,7 @@ async function fetchSharePageMetadata(
   ]);
   const sign = extractRegex(html, [/"sign"\s*:\s*"([a-zA-Z0-9]+)"/i]);
   const timestamp = extractRegex(html, [/"timestamp"\s*:\s*(\d+)/i]);
+  const randsk = extractRegex(html, [/"randsk"\s*:\s*"([^"]+)"/i]);
   const rawTitle = extractRegex(html, [/<title>([^<]+)<\/title>/i])
     .replace(/\s*-\s*TeraBox.*$/i, "")
     .trim();
@@ -342,6 +344,7 @@ async function fetchSharePageMetadata(
     uk,
     sign,
     timestamp,
+    randsk,
     title,
     effectiveHost,
     effectiveSurl: effectiveSurl || shortCode,
@@ -350,7 +353,16 @@ async function fetchSharePageMetadata(
 }
 
 function mapTeraBoxErrno(errno: number, errmsg?: string): TeraBoxResolveError {
-  if (errno === 400141 || errno === 4000020 || errno === -6 || errno === 4000023 || errno === 9019) {
+  if (
+    errno === 400141 ||
+    errno === 4000020 ||
+    errno === 4000023 ||
+    errno === 400310 ||
+    errno === 460020 ||
+    errno === 460030 ||
+    errno === -6 ||
+    errno === 9019
+  ) {
     return new TeraBoxResolveError(
       "RATE_LIMITED",
       "TeraBox rejected or rate-limited the session cookie (verification required).",
@@ -456,36 +468,52 @@ async function fetchShareDownloadLinks(
     return resolved;
   }
 
-  const params = new URLSearchParams({
+  const query = new URLSearchParams({
     app_id: "250528",
     web: "1",
     channel: "dubox",
     clienttype: "0",
     sign: context.sign,
     timestamp: context.timestamp,
-    primaryid: context.shareId,
-    shareid: context.shareId,
-    uk: context.uk,
     product: "share",
     nozip: "0",
+  });
+  if (meta.jsToken) query.set("jsToken", meta.jsToken);
+  if (meta.dpLogId) query.set("dp-logid", meta.dpLogId);
+
+  const formBody = new URLSearchParams({
+    encrypt: "0",
+    product: "share",
+    nozip: "0",
+    uk: context.uk,
+    primaryid: context.shareId,
     fid_list: `[${context.fsIds.join(",")}]`,
   });
-  if (meta.jsToken) params.set("jsToken", meta.jsToken);
-  if (meta.dpLogId) params.set("dp-logid", meta.dpLogId);
+  if (meta.randsk) {
+    let sekey = meta.randsk;
+    try {
+      sekey = decodeURIComponent(meta.randsk);
+    } catch {
+      // keep raw randsk when not percent-encoded
+    }
+    formBody.set("extra", JSON.stringify({ sekey }));
+  }
 
-  const dlUrl = `${meta.effectiveHost}/share/download?${params.toString()}`;
+  const dlUrl = `${meta.effectiveHost}/share/download?${query.toString()}`;
   try {
     const res = await fetch(dlUrl, {
-      method: "GET",
+      method: "POST",
       headers: {
         "User-Agent": BROWSER_USER_AGENT,
         Accept: "application/json, text/plain, */*",
         "Accept-Language": "en-US,en;q=0.9",
+        "Content-Type": "application/x-www-form-urlencoded",
         "X-Requested-With": "XMLHttpRequest",
         Origin: meta.effectiveHost,
         Referer: `${meta.effectiveHost}/sharing/link?surl=${encodeURIComponent(meta.effectiveSurl)}`,
         Cookie: meta.mergedCookie,
       },
+      body: formBody.toString(),
       cache: "no-store",
     });
 
@@ -627,6 +655,7 @@ async function resolveWithCookie(
       uk: "",
       sign: "",
       timestamp: "",
+      randsk: "",
       title: "",
       effectiveHost: cachedSession.effectiveHost,
       effectiveSurl: input.surlParam,
