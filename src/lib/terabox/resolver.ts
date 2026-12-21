@@ -753,10 +753,13 @@ async function resolveWithCookie(
           slotId: cookieSlotId,
         });
         const mapped = mapTeraBoxErrno(listErrno, payload.errmsg);
-        if (mapped.code === "RATE_LIMITED") {
-          throw mapped;
-        }
-        if (listErrno === 105 || listErrno === -21) {
+        if (
+          listErrno === 105 ||
+          listErrno === -21 ||
+          listErrno === 460020 ||
+          listErrno === 460030 ||
+          listErrno === 400310
+        ) {
           lastHostErr = mapped;
           continue;
         }
