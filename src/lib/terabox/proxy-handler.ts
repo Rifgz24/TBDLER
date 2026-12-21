@@ -10,6 +10,37 @@ import { getSharedCookiePool } from "@/lib/terabox/cookie-pool";
 const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
 
+const INLINE_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB bounded chunk per Range request
+const CDN_CACHE_TTL_MS = 10 * 60 * 1000;
+
+interface CachedCdnEntry {
+  url: string;
+  expiresAt: number;
+}
+
+const resolvedCdnCache = new Map<string, CachedCdnEntry>();
+
+function getCachedCdnUrl(dlink: string): string | null {
+  const entry = resolvedCdnCache.get(dlink);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    resolvedCdnCache.delete(dlink);
+    return null;
+  }
+  return entry.url;
+}
+
+function setCachedCdnUrl(dlink: string, cdnUrl: string): void {
+  if (resolvedCdnCache.size > 400) {
+    const oldestKey = resolvedCdnCache.keys().next().value;
+    if (oldestKey) resolvedCdnCache.delete(oldestKey);
+  }
+  resolvedCdnCache.set(dlink, {
+    url: cdnUrl,
+    expiresAt: Date.now() + CDN_CACHE_TTL_MS,
+  });
+}
+
 const MIME_BY_EXT: Record<string, string> = {
   mp4: "video/mp4",
   m4v: "video/mp4",
@@ -56,10 +87,84 @@ function isTeraBoxSessionHost(urlStr: string): boolean {
   }
 }
 
+/**
+ * Caps open-ended `bytes=START-` requests to 2 MB chunks for inline media relay
+ * so serverless functions flush HTTP 206 immediately and video playback starts fast.
+ */
+function boundInlineRangeHeader(rawRange: string | null, inline: boolean): string | null {
+  if (!inline || !rawRange) return rawRange;
+  const match = rawRange.trim().match(/^bytes=(\d+)-$/i);
+  if (!match) return rawRange;
+  const start = Number(match[1]);
+  if (!Number.isFinite(start) || start < 0) return rawRange;
+  const end = start + INLINE_CHUNK_BYTES - 1;
+  return `bytes=${start}-${end}`;
+}
+
 interface ResolveHopResult {
   finalResponse?: Response;
   redirectLocation?: string;
   errorText?: string;
+}
+
+async function resolveCdnLocation(
+  targetUrl: string,
+  cookieHeader: string | null,
+  signal: AbortSignal
+): Promise<{ cdnUrl?: string; directResponse?: Response; errorText?: string }> {
+  const cached = getCachedCdnUrl(targetUrl);
+  if (cached) {
+    return { cdnUrl: cached };
+  }
+
+  const baseHeaders: Record<string, string> = {
+    "User-Agent": BROWSER_UA,
+    Referer: "https://dm.terabox.com/",
+    Accept: "*/*",
+  };
+  if (cookieHeader) baseHeaders["Cookie"] = cookieHeader;
+
+  let res = await fetch(targetUrl, {
+    method: "HEAD",
+    headers: baseHeaders,
+    redirect: "manual",
+    cache: "no-store",
+    signal,
+  });
+
+  if (!isRedirectStatus(res.status) && (res.status === 405 || res.status === 403 || res.status === 400)) {
+    res = await fetch(targetUrl, {
+      method: "GET",
+      headers: { ...baseHeaders, Range: "bytes=0-0" },
+      redirect: "manual",
+      cache: "no-store",
+      signal,
+    });
+  }
+
+  if (isRedirectStatus(res.status)) {
+    const location = res.headers.get("location");
+    if (location) {
+      const resolvedLocation = new URL(location, targetUrl).toString();
+      if (isSafePublicHttpsUrl(resolvedLocation)) {
+        setCachedCdnUrl(targetUrl, resolvedLocation);
+        return { cdnUrl: resolvedLocation };
+      }
+      return { errorText: "Redirect target host is not permitted." };
+    }
+  }
+
+  const ct = res.headers.get("content-type")?.toLowerCase() ?? "";
+  if (ct.includes("application/json")) {
+    const errBody = await res.text();
+    return { errorText: errBody.slice(0, 200) };
+  }
+
+  if (res.ok || res.status === 206) {
+    return { directResponse: res };
+  }
+
+  return { errorText: `Upstream file server returned HTTP ${res.status}.` };
 }
 
 async function resolveUpstreamWithCookie(
@@ -69,47 +174,53 @@ async function resolveUpstreamWithCookie(
   preferRedirect: boolean,
   signal: AbortSignal
 ): Promise<ResolveHopResult> {
+  if (preferRedirect) {
+    const resolved = await resolveCdnLocation(targetUrl, cookieHeader, signal);
+    if (resolved.cdnUrl) return { redirectLocation: resolved.cdnUrl };
+    if (resolved.errorText) return { errorText: resolved.errorText };
+    // Fall through to GET stream if server answered 200 without redirect
+  }
+
+  // For relay mode, reuse cached CDN URL directly so video chunks skip repeat dlink auth hops
+  const cachedCdn = getCachedCdnUrl(targetUrl);
+  let currentUrl = cachedCdn || targetUrl;
+
   const initialHeaders: Record<string, string> = {
     "User-Agent": BROWSER_UA,
     Referer: "https://dm.terabox.com/",
     Accept: "*/*",
   };
-  if (rangeHeader && !preferRedirect) {
-    initialHeaders["Range"] = rangeHeader;
-  }
-  if (cookieHeader) {
+  if (rangeHeader) initialHeaders["Range"] = rangeHeader;
+  if (cookieHeader && (!cachedCdn || isTeraBoxSessionHost(currentUrl))) {
     initialHeaders["Cookie"] = cookieHeader;
   }
 
-  let currentUrl = targetUrl;
   let res = await fetch(currentUrl, {
-    method: preferRedirect ? "HEAD" : "GET",
+    method: "GET",
     headers: initialHeaders,
     redirect: "manual",
     cache: "no-store",
     signal,
   });
 
-  // Some TeraBox nodes reject HEAD with 405/403; retry with tiny range GET to capture 302 Location
-  if (preferRedirect && !isRedirectStatus(res.status) && (res.status === 405 || res.status === 403 || res.status === 400)) {
+  // If cached CDN link expired (403/410), clear cache and retry original dlink once
+  if (cachedCdn && (res.status === 403 || res.status === 410 || res.status === 404)) {
+    resolvedCdnCache.delete(targetUrl);
+    currentUrl = targetUrl;
+    const retryHeaders: Record<string, string> = {
+      "User-Agent": BROWSER_UA,
+      Referer: "https://dm.terabox.com/",
+      Accept: "*/*",
+    };
+    if (rangeHeader) retryHeaders["Range"] = rangeHeader;
+    if (cookieHeader) retryHeaders["Cookie"] = cookieHeader;
     res = await fetch(currentUrl, {
       method: "GET",
-      headers: { ...initialHeaders, Range: "bytes=0-0" },
+      headers: retryHeaders,
       redirect: "manual",
       cache: "no-store",
       signal,
     });
-  }
-
-  if (preferRedirect && isRedirectStatus(res.status)) {
-    const location = res.headers.get("location");
-    if (location) {
-      const resolvedLocation = new URL(location, currentUrl).toString();
-      if (isSafePublicHttpsUrl(resolvedLocation)) {
-        return { redirectLocation: resolvedLocation };
-      }
-      return { errorText: "Redirect target host is not permitted." };
-    }
   }
 
   for (let hop = 0; hop < 5 && isRedirectStatus(res.status); hop++) {
@@ -125,6 +236,10 @@ async function resolveUpstreamWithCookie(
 
     if (!isSafePublicHttpsUrl(nextUrl)) {
       return { errorText: "Redirect target host is not permitted." };
+    }
+
+    if (hop === 0 && currentUrl === targetUrl) {
+      setCachedCdnUrl(targetUrl, nextUrl);
     }
 
     const nextHeaders: Record<string, string> = {
@@ -180,7 +295,8 @@ export async function handleProxyRequest(request: NextRequest): Promise<NextResp
     );
   }
 
-  const rangeHeader = request.headers.get("range");
+  const rawRange = request.headers.get("range");
+  const rangeHeader = boundInlineRangeHeader(rawRange, inline);
   const pool = getSharedCookiePool();
   const orderedSlots = pool.getOrderedSlots(verified.c);
   const slotCandidates: Array<{ id: number | null; cookieHeader: string | null }> =

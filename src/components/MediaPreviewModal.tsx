@@ -137,6 +137,8 @@ export function MediaPreviewModal({
           {downloadHref && (
             <a
               href={downloadHref}
+              target="_blank"
+              rel="noopener noreferrer"
               className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
             >
               <DownloadIcon width={15} height={15} />

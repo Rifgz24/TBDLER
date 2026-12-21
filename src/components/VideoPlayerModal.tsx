@@ -366,7 +366,6 @@ export function VideoPlayerModal({
             controls
             playsInline
             preload="metadata"
-            crossOrigin="anonymous"
             width={1280}
             height={720}
             onLoadedMetadata={() => {
@@ -469,6 +468,8 @@ export function VideoPlayerModal({
             {downloadUrl && (
               <a
                 href={downloadUrl}
+                target="_blank"
+                rel="noopener noreferrer"
                 className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] sm:text-sm"
               >
                 <DownloadIcon width={16} height={16} />

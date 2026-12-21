@@ -50,6 +50,7 @@ const MAX_HISTORY_ITEMS = 30;
 export function DownloaderWorkspace() {
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const initHandledRef = useRef(false);
+  const suppressSessionSaveRef = useRef(false);
   const resolveLinksRef = useRef<(overrideInput?: string, overridePwd?: string) => Promise<void>>(
     async () => {}
   );
@@ -153,6 +154,7 @@ export function DownloaderWorkspace() {
         }
 
         const entries = data.results ?? [];
+        suppressSessionSaveRef.current = false;
         setBatchEntries(entries);
         setInvalidUrls(data.invalidUrls ?? []);
 
@@ -188,9 +190,9 @@ export function DownloaderWorkspace() {
     return () => window.removeEventListener("beforeunload", handleBeforeUnload);
   }, [rawInput, batchEntries.length, loading, zipBusy]);
 
-  // Persist active workspace in sessionStorage so accidental/background reloads recover
+  // Persist active workspace in sessionStorage so an accidental refresh survives once
   useEffect(() => {
-    if (!initHandledRef.current) return;
+    if (!initHandledRef.current || suppressSessionSaveRef.current) return;
     try {
       if (!rawInput.trim() && batchEntries.length === 0) {
         sessionStorage.removeItem(SESSION_STORAGE_KEY);
@@ -244,6 +246,10 @@ export function DownloaderWorkspace() {
         try {
           const savedSession = sessionStorage.getItem(SESSION_STORAGE_KEY);
           if (savedSession) {
+            // Consume saved session on first refresh so the second refresh starts empty
+            sessionStorage.removeItem(SESSION_STORAGE_KEY);
+            suppressSessionSaveRef.current = true;
+
             const parsed = JSON.parse(savedSession) as SavedSessionState;
             if (parsed.inputMode === "single" || parsed.inputMode === "batch") {
               setInputMode(parsed.inputMode);

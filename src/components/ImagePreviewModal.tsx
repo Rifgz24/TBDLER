@@ -147,12 +147,11 @@ export function ImagePreviewModal({
             <span className="hidden md:inline">QR / Export</span>
           </button>
 
-          {(item.proxyUrl || item.dlink) && (
+          {item.proxyUrl && (
             <a
-              href={item.proxyUrl || item.dlink || "#"}
-              download={item.name}
-              target={item.proxyUrl ? undefined : "_blank"}
-              rel={item.proxyUrl ? undefined : "noopener noreferrer"}
+              href={`${item.proxyUrl}&redirect=1`}
+              target="_blank"
+              rel="noopener noreferrer"
               className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[#2997ff] px-4 text-xs font-semibold text-black transition-colors hover:bg-[#4eaaff]"
             >
               <DownloadIcon width={15} height={15} />
@@ -227,10 +226,11 @@ export function ImagePreviewModal({
               >
                 Retry
               </button>
-              {(item.proxyUrl || item.dlink) && (
+              {item.proxyUrl && (
                 <a
-                  href={item.proxyUrl || item.dlink || "#"}
-                  download={item.name}
+                  href={`${item.proxyUrl}&redirect=1`}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="inline-flex min-h-[44px] items-center rounded-full bg-[#2997ff] px-4 text-xs font-semibold text-black hover:bg-[#4eaaff]"
                 >
                   Download Original

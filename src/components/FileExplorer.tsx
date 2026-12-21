@@ -705,6 +705,8 @@ export function FileExplorer({
                           {downloadHref && (
                             <a
                               href={downloadHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
                               title={`Download ${item.name}`}
                               aria-label={`Download ${item.name}`}
                               className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
@@ -871,6 +873,8 @@ export function FileExplorer({
                         {downloadHref && (
                           <a
                             href={downloadHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
                             title={`Download ${item.name}`}
                             aria-label={`Download ${item.name}`}
                             className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] md:px-4"
