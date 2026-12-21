@@ -131,7 +131,8 @@ function buildStreamOptions(
   jsToken: string,
   sign: string,
   timestamp: string,
-  filename: string
+  filename: string,
+  cookieSlotId?: number
 ): StreamQualityOption[] {
   if (!uk || !shareId || !fsId) return [];
 
@@ -157,6 +158,7 @@ function buildStreamOptions(
       url: upstreamUrl,
       filename: `${filename}.m3u8`,
       mode: "stream",
+      cookieSlotId,
     });
     return {
       label: tier.label,
@@ -175,6 +177,7 @@ function normalizeRawItem(
     jsToken: string;
     sign: string;
     timestamp: string;
+    cookieSlotId?: number;
   }
 ): TeraBoxFileItem {
   const name = raw.server_filename || "Unnamed file";
@@ -195,6 +198,7 @@ function normalizeRawItem(
       url: safeDlink,
       filename: name,
       mode: "download",
+      cookieSlotId: context.cookieSlotId,
     });
     proxyUrl = `/api/proxy?token=${encodeURIComponent(token)}`;
   }
@@ -210,7 +214,8 @@ function normalizeRawItem(
       context.jsToken,
       context.sign,
       context.timestamp,
-      name
+      name,
+      context.cookieSlotId
     );
     streamUrl = streamQualities[0]?.url ?? null;
   }
@@ -403,7 +408,8 @@ async function resolveWithCookie(
     pwd?: string;
     dir?: string;
   },
-  cookieHeader: string
+  cookieHeader: string,
+  cookieSlotId: number
 ): Promise<ResolveShareResult> {
   let lastHostErr: TeraBoxResolveError | null = null;
 
@@ -471,6 +477,7 @@ async function resolveWithCookie(
           jsToken: meta.jsToken,
           sign: meta.sign,
           timestamp: meta.timestamp,
+          cookieSlotId,
         })
       );
 
@@ -612,7 +619,8 @@ export async function resolveTeraBoxLink(options: {
           pwd: options.pwd,
           dir: options.dir,
         },
-        slot.cookieHeader
+        slot.cookieHeader,
+        slot.id
       );
       pool.markSuccess(slot.id);
       return result;

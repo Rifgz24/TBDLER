@@ -12,11 +12,21 @@ export interface CookiePoolStatus {
 }
 
 const DEFAULT_COOLDOWN_MS = 5 * 60 * 1000;
+const IGNORED_COOKIE_ATTR_PREFIX = /^(expires|max-age|path|domain|samesite|secure|httponly)\b/i;
 
 function normalizeCookieEntry(raw: string): string {
   const cleaned = raw.trim();
   if (!cleaned) return "";
-  if (cleaned.includes("=")) return cleaned;
+  if (IGNORED_COOKIE_ATTR_PREFIX.test(cleaned)) return "";
+
+  if (cleaned.includes("=")) {
+    // Keep entries that look like real cookie pairs (e.g. "ndus=...")
+    if (/(^|;\s*)ndus\s*=/i.test(cleaned)) return cleaned;
+    return cleaned;
+  }
+
+  // Raw ndus value should not contain whitespace
+  if (/\s/.test(cleaned)) return "";
   return `ndus=${cleaned}`;
 }
 
@@ -46,6 +56,40 @@ export class CookiePool {
 
   get size(): number {
     return this.slots.length;
+  }
+
+  getById(slotId: number): CookieSlot | null {
+    return this.slots.find((s) => s.id === slotId) ?? null;
+  }
+
+  getOrderedSlots(preferredId?: number, now = Date.now()): CookieSlot[] {
+    if (this.slots.length === 0) return [];
+    const ordered: CookieSlot[] = [];
+    const seen = new Set<number>();
+
+    if (typeof preferredId === "number") {
+      const preferred = this.getById(preferredId);
+      if (preferred) {
+        ordered.push(preferred);
+        seen.add(preferred.id);
+      }
+    }
+
+    for (const slot of this.slots) {
+      if (!seen.has(slot.id) && slot.cooldownUntil <= now) {
+        ordered.push(slot);
+        seen.add(slot.id);
+      }
+    }
+
+    for (const slot of this.slots) {
+      if (!seen.has(slot.id)) {
+        ordered.push(slot);
+        seen.add(slot.id);
+      }
+    }
+
+    return ordered;
   }
 
   acquire(now = Date.now()): CookieSlot | null {

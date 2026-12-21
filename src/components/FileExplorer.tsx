@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { formatBytes } from "@/lib/terabox/domains";
 import { buildBatchAria2Script, buildBatchLinkList } from "@/lib/terabox/export";
 import type {
@@ -54,6 +54,16 @@ function CategoryGlyph({ category }: { category: FileCategory }) {
   }
 }
 
+function triggerBrowserDownload(url: string, filename: string) {
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.rel = "noopener noreferrer";
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
 export function FileExplorer({
   share,
   loadingFolder,
@@ -68,6 +78,17 @@ export function FileExplorer({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [brokenThumbs, setBrokenThumbs] = useState<Set<string>>(new Set());
   const [batchFeedback, setBatchFeedback] = useState<string>("");
+  const [batchProgress, setBatchProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
+  const cancelBatchRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      cancelBatchRef.current = true;
+    };
+  }, []);
 
   const breadcrumbs = useMemo(() => {
     const clean = share.dir && share.dir !== "/" ? share.dir.replace(/^\/+|\/+$/g, "") : "";
@@ -110,7 +131,7 @@ export function FileExplorer({
   }, [share.items, searchQuery, categoryFilter, sortMode]);
 
   const selectableFiles = useMemo(
-    () => filteredItems.filter((item) => !item.isDir),
+    () => filteredItems.filter((item) => !item.isDir && Boolean(item.proxyUrl)),
     [filteredItems]
   );
 
@@ -143,6 +164,36 @@ export function FileExplorer({
     }
   }
 
+  async function startBatchDownload(itemsToDownload: TeraBoxFileItem[]) {
+    const queue = itemsToDownload.filter((item) => !item.isDir && item.proxyUrl);
+    if (queue.length === 0) return;
+
+    cancelBatchRef.current = false;
+    setBatchFeedback("");
+    setBatchProgress({ current: 0, total: queue.length });
+
+    for (let i = 0; i < queue.length; i++) {
+      if (cancelBatchRef.current) break;
+      const item = queue[i];
+      setBatchProgress({ current: i + 1, total: queue.length });
+      if (item.proxyUrl) {
+        triggerBrowserDownload(item.proxyUrl, item.name);
+      }
+      if (i < queue.length - 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 750));
+      }
+    }
+
+    const cancelled = cancelBatchRef.current;
+    setBatchProgress(null);
+    setBatchFeedback(
+      cancelled
+        ? "Batch download stopped."
+        : `Started ${queue.length} ${queue.length === 1 ? "download" : "downloads"}.`
+    );
+    window.setTimeout(() => setBatchFeedback(""), 3000);
+  }
+
   async function copyBatch(kind: "links" | "aria2") {
     const origin = typeof window !== "undefined" ? window.location.origin : "";
     const text =
@@ -156,11 +207,11 @@ export function FileExplorer({
       setBatchFeedback(
         kind === "aria2"
           ? `Copied ${selectedItems.length} Aria2 commands`
-          : `Copied ${selectedItems.length} download links`
+          : `Copied ${selectedItems.length} links`
       );
       window.setTimeout(() => setBatchFeedback(""), 2200);
     } catch {
-      setBatchFeedback("Clipboard permission blocked by browser.");
+      setBatchFeedback("Clipboard permission blocked.");
     }
   }
 
@@ -177,11 +228,11 @@ export function FileExplorer({
   return (
     <section
       aria-label="Resolved files"
-      className="rounded-[20px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-6"
+      className="rounded-[20px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 sm:p-6"
     >
-      <div className="flex flex-col gap-3 border-b border-[var(--border-subtle)] pb-4 md:flex-row md:items-end md:justify-between">
+      <div className="flex flex-col gap-2.5 border-b border-[var(--border-subtle)] pb-4 md:flex-row md:items-end md:justify-between">
         <div className="min-w-0">
-          <h2 className="apple-display truncate text-xl font-semibold text-[var(--ink-primary)] sm:text-2xl">
+          <h2 className="apple-display break-words text-lg font-semibold text-[var(--ink-primary)] sm:text-2xl">
             {share.title}
           </h2>
           <nav
@@ -211,14 +262,26 @@ export function FileExplorer({
           </nav>
         </div>
 
-        <p className="shrink-0 text-xs tabular-nums text-[var(--ink-secondary)]">
-          {share.items.length} {share.items.length === 1 ? "item" : "items"} · Source:{" "}
-          {share.provider === "cookie-pool" ? "Direct Session" : "Fallback API"}
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 md:justify-end">
+          <p className="text-xs tabular-nums text-[var(--ink-secondary)]">
+            {share.items.length} {share.items.length === 1 ? "item" : "items"}
+          </p>
+          {selectableFiles.length > 1 && (
+            <button
+              type="button"
+              disabled={batchProgress !== null}
+              onClick={() => startBatchDownload(selectableFiles)}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-60"
+            >
+              <DownloadIcon width={15} height={15} />
+              <span>Download All ({selectableFiles.length})</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      <div className="mt-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="relative flex-1 max-w-md">
+      <div className="mt-4 flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="relative flex-1 lg:max-w-md">
           <label htmlFor="folder-search" className="sr-only">
             Search files in this folder
           </label>
@@ -230,20 +293,20 @@ export function FileExplorer({
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search files by name..."
+            placeholder="Search files..."
             className="min-h-[44px] w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-page)] pl-10 pr-4 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
           />
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <label htmlFor="sort-files" className="text-xs font-medium text-[var(--ink-secondary)]">
-            Sort
+          <label htmlFor="sort-files" className="sr-only">
+            Sort files
           </label>
           <select
             id="sort-files"
             value={sortMode}
             onChange={(e) => setSortMode(e.target.value as SortMode)}
-            className="min-h-[44px] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-page)] px-3 text-sm text-[var(--ink-primary)]"
+            className="min-h-[44px] flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-page)] px-3 text-sm text-[var(--ink-primary)] sm:flex-none"
           >
             <option value="name">Name (A-Z)</option>
             <option value="size-desc">Largest first</option>
@@ -254,17 +317,21 @@ export function FileExplorer({
             <button
               type="button"
               onClick={toggleAllVisible}
-              className="min-h-[44px] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-page)] px-3.5 text-sm font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)]"
+              className="min-h-[44px] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-page)] px-3.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)] sm:text-sm"
             >
               {selectableFiles.every((f) => selectedIds.has(f.fsId))
                 ? "Unselect All"
-                : "Select All Files"}
+                : "Select All"}
             </button>
           )}
         </div>
       </div>
 
-      <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Filter by file type">
+      <div
+        className="mt-3 flex gap-2 overflow-x-auto pb-1"
+        role="group"
+        aria-label="Filter by file type"
+      >
         {filterChips.map((chip) => {
           const count = categoryCounts[chip.id] ?? 0;
           if (chip.id !== "all" && count === 0) return null;
@@ -275,7 +342,7 @@ export function FileExplorer({
               type="button"
               aria-pressed={active}
               onClick={() => setCategoryFilter(chip.id)}
-              className={`min-h-[40px] rounded-full px-3.5 text-xs font-medium transition-colors ${
+              className={`min-h-[40px] shrink-0 rounded-full px-3.5 text-xs font-medium transition-colors ${
                 active
                   ? "bg-[var(--ink-primary)] text-[var(--bg-page)]"
                   : "border border-[var(--border-subtle)] bg-[var(--bg-page)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface-hover)]"
@@ -287,43 +354,69 @@ export function FileExplorer({
         })}
       </div>
 
-      {selectedItems.length > 0 && (
+      {(selectedItems.length > 0 || batchProgress || batchFeedback) && (
         <div
           role="region"
-          aria-label="Batch selection actions"
-          className="mt-4 flex flex-col gap-2.5 rounded-xl border border-[var(--accent)] bg-[var(--accent-tint)] p-3.5 sm:flex-row sm:items-center sm:justify-between"
+          aria-label="Batch download actions"
+          className="mt-3.5 flex flex-col gap-2.5 rounded-xl border border-[var(--accent)] bg-[var(--accent-tint)] p-3 sm:flex-row sm:items-center sm:justify-between"
         >
-          <p className="text-sm font-medium text-[var(--ink-primary)]">
-            {selectedItems.length} {selectedItems.length === 1 ? "file" : "files"} selected
-            {batchFeedback ? `: ${batchFeedback}` : ""}
+          <p className="text-xs font-medium text-[var(--ink-primary)] sm:text-sm">
+            {batchProgress
+              ? `Downloading ${batchProgress.current} / ${batchProgress.total}...`
+              : selectedItems.length > 0
+                ? `${selectedItems.length} ${selectedItems.length === 1 ? "file" : "files"} selected${batchFeedback ? `: ${batchFeedback}` : ""}`
+                : batchFeedback}
           </p>
+
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => copyBatch("links")}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 text-xs font-medium text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
-            >
-              {batchFeedback.includes("links") ? (
-                <CheckIcon width={15} height={15} />
-              ) : (
-                <CopyIcon width={15} height={15} />
-              )}
-              <span>Copy Links</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => copyBatch("aria2")}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-page)] px-4 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)]"
-            >
-              <span>Copy Aria2 Script</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedIds(new Set())}
-              className="min-h-[44px] rounded-full px-3 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-            >
-              Clear
-            </button>
+            {batchProgress ? (
+              <button
+                type="button"
+                onClick={() => {
+                  cancelBatchRef.current = true;
+                }}
+                className="min-h-[44px] rounded-full bg-[var(--danger-bg)] px-4 text-xs font-semibold text-[var(--danger-ink)] border border-[var(--danger-border)]"
+              >
+                Stop Batch
+              </button>
+            ) : selectedItems.length > 0 ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => startBatchDownload(selectedItems)}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
+                >
+                  <DownloadIcon width={15} height={15} />
+                  <span>Download ({selectedItems.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copyBatch("aria2")}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-page)] px-3.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)]"
+                >
+                  {batchFeedback.includes("Aria2") ? (
+                    <CheckIcon width={14} height={14} />
+                  ) : (
+                    <CopyIcon width={14} height={14} />
+                  )}
+                  <span>Aria2</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copyBatch("links")}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-page)] px-3.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)]"
+                >
+                  <span>Links</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds(new Set())}
+                  className="min-h-[44px] rounded-full px-3 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                >
+                  Clear
+                </button>
+              </>
+            ) : null}
           </div>
         </div>
       )}
@@ -360,12 +453,13 @@ export function FileExplorer({
           <ul className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-page)]">
             {filteredItems.map((item) => {
               const checked = selectedIds.has(item.fsId);
+              const downloadHref = item.proxyUrl || null;
               return (
                 <li
                   key={`${item.fsId}-${item.path}`}
-                  className="flex flex-col gap-3 p-3.5 transition-colors hover:bg-[var(--bg-surface)] md:flex-row md:items-center md:justify-between"
+                  className="flex flex-col gap-3 p-3 transition-colors hover:bg-[var(--bg-surface)] sm:p-3.5 md:flex-row md:items-center md:justify-between"
                 >
-                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
                     {!item.isDir ? (
                       <input
                         type="checkbox"
@@ -378,7 +472,7 @@ export function FileExplorer({
                       <span className="h-5 w-5 shrink-0" aria-hidden="true" />
                     )}
 
-                    <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[var(--bg-surface)] text-[var(--ink-secondary)]">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[var(--bg-surface)] text-[var(--ink-secondary)] sm:h-12 sm:w-12">
                       {item.thumbnail && !brokenThumbs.has(item.fsId) ? (
                         // eslint-disable-next-line @next/next/no-img-element
                         <img
@@ -390,7 +484,7 @@ export function FileExplorer({
                           onError={() =>
                             setBrokenThumbs((prev) => new Set(prev).add(item.fsId))
                           }
-                          className="h-12 w-12 object-cover"
+                          className="h-full w-full object-cover"
                         />
                       ) : (
                         <CategoryGlyph category={item.category} />
@@ -402,7 +496,7 @@ export function FileExplorer({
                         <button
                           type="button"
                           onClick={() => onNavigateDir(item.path)}
-                          className="block max-w-full truncate text-left text-sm font-semibold text-[var(--accent)] hover:underline"
+                          className="line-clamp-2 break-words text-left text-sm font-semibold text-[var(--accent)] hover:underline"
                         >
                           {item.name}
                         </button>
@@ -410,7 +504,7 @@ export function FileExplorer({
                         <button
                           type="button"
                           onClick={() => onPreviewImage(item)}
-                          className="block max-w-full truncate text-left text-sm font-medium text-[var(--ink-primary)] hover:text-[var(--accent)] hover:underline"
+                          className="line-clamp-2 break-words text-left text-sm font-medium text-[var(--ink-primary)] hover:text-[var(--accent)] hover:underline"
                         >
                           {item.name}
                         </button>
@@ -418,12 +512,12 @@ export function FileExplorer({
                         <button
                           type="button"
                           onClick={() => onPlayVideo(item)}
-                          className="block max-w-full truncate text-left text-sm font-medium text-[var(--ink-primary)] hover:text-[var(--accent)] hover:underline"
+                          className="line-clamp-2 break-words text-left text-sm font-medium text-[var(--ink-primary)] hover:text-[var(--accent)] hover:underline"
                         >
                           {item.name}
                         </button>
                       ) : (
-                        <p className="truncate text-sm font-medium text-[var(--ink-primary)]">
+                        <p className="line-clamp-2 break-words text-sm font-medium text-[var(--ink-primary)]">
                           {item.name}
                         </p>
                       )}
@@ -435,15 +529,16 @@ export function FileExplorer({
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2 pl-8 md:pl-0">
+                  <div className="flex items-center justify-end gap-2 pl-7 md:shrink-0 md:pl-0">
                     {item.isDir ? (
                       <button
                         type="button"
                         onClick={() => onNavigateDir(item.path)}
+                        aria-label={`Open folder ${item.name}`}
                         className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 text-xs font-medium text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
                       >
                         <FolderIcon width={15} height={15} />
-                        <span>Open Folder</span>
+                        <span>Open</span>
                       </button>
                     ) : (
                       <>
@@ -451,50 +546,47 @@ export function FileExplorer({
                           <button
                             type="button"
                             onClick={() => onPreviewImage(item)}
-                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)]"
+                            title="Preview image"
+                            aria-label={`Preview ${item.name}`}
+                            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)] md:px-3.5"
                           >
-                            <EyeIcon width={15} height={15} />
-                            <span>Preview</span>
+                            <EyeIcon width={16} height={16} />
+                            <span className="hidden md:inline">Preview</span>
                           </button>
                         )}
                         {item.category === "video" && (
                           <button
                             type="button"
                             onClick={() => onPlayVideo(item)}
-                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)]"
+                            title="Watch video"
+                            aria-label={`Watch ${item.name}`}
+                            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)] md:px-3.5"
                           >
-                            <PlayIcon width={14} height={14} />
-                            <span>Watch</span>
+                            <PlayIcon width={15} height={15} />
+                            <span className="hidden md:inline">Play</span>
                           </button>
                         )}
-                        {item.dlink && (
+                        {downloadHref && (
                           <a
-                            href={item.dlink}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 text-xs font-medium text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
-                          >
-                            <DownloadIcon width={15} height={15} />
-                            <span>Direct</span>
-                          </a>
-                        )}
-                        {item.proxyUrl && (
-                          <a
-                            href={item.proxyUrl}
+                            href={downloadHref}
                             download={item.name}
-                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)]"
+                            title={`Download ${item.name}`}
+                            aria-label={`Download ${item.name}`}
+                            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] md:px-4"
                           >
-                            <span>Proxy</span>
+                            <DownloadIcon width={16} height={16} />
+                            <span className="hidden md:inline">Download</span>
                           </a>
                         )}
                         <button
                           type="button"
                           onClick={() => onOpenExport(item)}
-                          aria-label={`QR code and download manager export for ${item.name}`}
-                          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)]"
+                          title="QR code and export commands"
+                          aria-label={`QR code and export for ${item.name}`}
+                          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)] md:px-3.5"
                         >
                           <QrIcon width={16} height={16} />
-                          <span className="hidden sm:inline">QR / Export</span>
+                          <span className="hidden lg:inline">QR</span>
                         </button>
                       </>
                     )}

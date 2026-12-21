@@ -5,11 +5,16 @@ import { getSharedCookiePool } from "@/lib/terabox/cookie-pool";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 
 const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
 
-function rewriteM3u8Playlist(playlistText: string, baseUrl: string): string {
+function rewriteM3u8Playlist(
+  playlistText: string,
+  baseUrl: string,
+  cookieSlotId?: number
+): string {
   return playlistText
     .split(/\r?\n/)
     .map((line) => {
@@ -25,6 +30,7 @@ function rewriteM3u8Playlist(playlistText: string, baseUrl: string): string {
               url: abs,
               filename: "key.bin",
               mode: "stream",
+              cookieSlotId,
             });
             return `URI="/api/stream?token=${encodeURIComponent(signed)}"`;
           } catch {
@@ -40,6 +46,7 @@ function rewriteM3u8Playlist(playlistText: string, baseUrl: string): string {
           url: abs,
           filename: "segment.ts",
           mode: "stream",
+          cookieSlotId,
         });
         return `/api/stream?token=${encodeURIComponent(signed)}`;
       } catch {
@@ -67,21 +74,17 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  const rangeHeader = request.headers.get("range");
+  const orderedSlots = getSharedCookiePool().getOrderedSlots(verified.c);
+  const cookieHeader = orderedSlots[0]?.cookieHeader ?? null;
+
   const upstreamHeaders: Record<string, string> = {
     "User-Agent": BROWSER_UA,
     Referer: "https://dm.terabox.com/",
     Accept: "*/*",
   };
-
-  const rangeHeader = request.headers.get("range");
-  if (rangeHeader) {
-    upstreamHeaders["Range"] = rangeHeader;
-  }
-
-  const cookieSlot = getSharedCookiePool().acquire();
-  if (cookieSlot) {
-    upstreamHeaders["Cookie"] = cookieSlot.cookieHeader;
-  }
+  if (rangeHeader) upstreamHeaders["Range"] = rangeHeader;
+  if (cookieHeader) upstreamHeaders["Cookie"] = cookieHeader;
 
   let upstreamRes: Response;
   try {
@@ -116,11 +119,15 @@ export async function GET(request: NextRequest) {
     const rawText = await upstreamRes.text();
     if (!rawText.includes("#EXTM3U")) {
       return NextResponse.json(
-        { error: "HLS stream is unavailable for this video. Try direct or proxy download." },
+        { error: "HLS stream is unavailable for this video. Use Stream or Download instead." },
         { status: 422 }
       );
     }
-    const rewritten = rewriteM3u8Playlist(rawText, upstreamRes.url || verified.u);
+    const rewritten = rewriteM3u8Playlist(
+      rawText,
+      upstreamRes.url || verified.u,
+      verified.c
+    );
     return new NextResponse(rewritten, {
       status: 200,
       headers: {

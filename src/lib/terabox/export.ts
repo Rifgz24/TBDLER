@@ -21,6 +21,15 @@ export function buildVlcCommand(streamUrl: string): string {
   return `vlc "${safeUrl}"`;
 }
 
+export function resolvePreferredDownloadUrl(
+  item: TeraBoxFileItem,
+  origin: string
+): string | null {
+  if (item.proxyUrl) return `${origin}${item.proxyUrl}`;
+  if (item.dlink) return item.dlink;
+  return null;
+}
+
 export function buildBatchAria2Script(
   items: TeraBoxFileItem[],
   origin: string
@@ -28,8 +37,7 @@ export function buildBatchAria2Script(
   const lines: string[] = [];
   for (const item of items) {
     if (item.isDir) continue;
-    const targetUrl =
-      item.dlink || (item.proxyUrl ? `${origin}${item.proxyUrl}` : null);
+    const targetUrl = resolvePreferredDownloadUrl(item, origin);
     if (!targetUrl) continue;
     lines.push(buildAria2Command(item.name, targetUrl));
   }
@@ -42,7 +50,7 @@ export function buildBatchLinkList(
 ): string {
   return items
     .filter((item) => !item.isDir)
-    .map((item) => item.dlink || (item.proxyUrl ? `${origin}${item.proxyUrl}` : ""))
+    .map((item) => resolvePreferredDownloadUrl(item, origin) ?? "")
     .filter(Boolean)
     .join("\n");
 }

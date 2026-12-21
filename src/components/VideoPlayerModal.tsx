@@ -17,7 +17,7 @@ function isBrowserNativeVideo(filename: string): boolean {
   return NATIVE_VIDEO_EXTS.has(ext);
 }
 
-type PlaybackMode = "proxy" | "hls" | "direct";
+type PlaybackMode = "proxy" | "hls";
 
 export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -28,7 +28,6 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
   const [copiedStream, setCopiedStream] = useState(false);
 
   const inlineProxyUrl = item?.proxyUrl ? `${item.proxyUrl}&inline=1` : null;
-  const directCdnUrl = item?.dlink ?? null;
   const activeQuality = item?.streamQualities[selectedHlsIndex] ?? null;
 
   useEffect(() => {
@@ -39,10 +38,8 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
       setMode("proxy");
     } else if (item.streamQualities.length > 0) {
       setMode("hls");
-    } else if (item.proxyUrl) {
-      setMode("proxy");
     } else {
-      setMode("direct");
+      setMode("proxy");
     }
     backBtnRef.current?.focus();
   }, [item]);
@@ -62,11 +59,7 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
   }, [item, onClose]);
 
   const activeSourceUrl =
-    mode === "proxy"
-      ? inlineProxyUrl || directCdnUrl
-      : mode === "hls"
-        ? activeQuality?.url || inlineProxyUrl || directCdnUrl
-        : directCdnUrl || inlineProxyUrl;
+    mode === "proxy" ? inlineProxyUrl : activeQuality?.url || inlineProxyUrl;
 
   useEffect(() => {
     const video = videoRef.current;
@@ -108,12 +101,12 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
           if (!cancelled && data.fatal) {
             if (inlineProxyUrl) {
               setStatusMessage(
-                "HLS transcode unavailable on TeraBox for this video. Switched to Direct Stream automatically."
+                "HLS stream unavailable on TeraBox for this file. Switched to Stream automatically."
               );
               setMode("proxy");
             } else {
               setStatusMessage(
-                "HLS stream unavailable for this video. Copy the URL for VLC or download directly."
+                "HLS stream unavailable. Copy the URL for VLC or download the file."
               );
             }
           }
@@ -160,18 +153,13 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
   }
 
   function handleNativeVideoError() {
-    if (mode === "proxy" && directCdnUrl) {
-      setMode("direct");
-      setStatusMessage("Proxy stream blocked. Trying direct CDN stream...");
-      return;
-    }
-    if (mode === "direct" && item && item.streamQualities.length > 0) {
+    if (mode === "proxy" && item && item.streamQualities.length > 0) {
       setMode("hls");
-      setStatusMessage("Direct CDN stream blocked by browser. Trying HLS...");
+      setStatusMessage("Direct stream failed. Trying HLS stream...");
       return;
     }
     setStatusMessage(
-      "This video format cannot play in the browser (for example HEVC/MKV). Use Copy Stream URL in VLC or download the file."
+      "Could not play this video in browser (codec or session expired). Try Download or Copy for VLC."
     );
   }
 
@@ -214,9 +202,10 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
             ref={videoRef}
             controls
             playsInline
-            preload="metadata"
+            preload="auto"
             width={1280}
             height={720}
+            onLoadedMetadata={() => setStatusMessage("")}
             onCanPlay={() => setStatusMessage("")}
             onError={() => {
               if (mode !== "hls") handleNativeVideoError();
@@ -238,21 +227,7 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
                     : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface-hover)]"
                 }`}
               >
-                Direct Stream
-              </button>
-            )}
-            {directCdnUrl && (
-              <button
-                type="button"
-                aria-pressed={mode === "direct"}
-                onClick={() => setMode("direct")}
-                className={`min-h-[44px] rounded-full px-3.5 text-xs font-medium transition-colors sm:text-sm ${
-                  mode === "direct"
-                    ? "bg-[var(--accent)] text-[var(--accent-ink)]"
-                    : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface-hover)]"
-                }`}
-              >
-                CDN
+                Stream
               </button>
             )}
             {item.streamQualities.map((q, idx) => {
@@ -272,7 +247,7 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
                       : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface-hover)]"
                   }`}
                 >
-                  HLS {q.label}
+                  {q.label}
                 </button>
               );
             })}
@@ -282,16 +257,16 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
             <button
               type="button"
               onClick={handleCopyStream}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 text-sm font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)]"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)] sm:text-sm"
             >
               {copiedStream ? <CheckIcon width={16} height={16} /> : <CopyIcon width={16} height={16} />}
-              <span>{copiedStream ? "Copied for VLC" : "Copy for VLC"}</span>
+              <span>{copiedStream ? "Copied" : "VLC URL"}</span>
             </button>
-            {(item.proxyUrl || item.dlink) && (
+            {item.proxyUrl && (
               <a
-                href={item.proxyUrl || item.dlink || "#"}
+                href={item.proxyUrl}
                 download={item.name}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[var(--accent)] px-4 text-sm font-medium text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] sm:text-sm"
               >
                 <DownloadIcon width={16} height={16} />
                 <span>Download</span>

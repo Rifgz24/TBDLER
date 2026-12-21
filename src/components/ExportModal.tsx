@@ -19,14 +19,12 @@ type ExportTab = "direct" | "aria2" | "curl" | "vlc";
 
 export function ExportModal({ item, onClose }: ExportModalProps) {
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
-  const [qrMode, setQrMode] = useState<"direct" | "proxy">("direct");
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [activeTab, setActiveTab] = useState<ExportTab>("direct");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (!item) return;
-    setQrMode(item.dlink ? "direct" : "proxy");
     setActiveTab("direct");
     closeBtnRef.current?.focus();
   }, [item]);
@@ -42,17 +40,16 @@ export function ExportModal({ item, onClose }: ExportModalProps) {
 
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   const fullProxyUrl = item?.proxyUrl ? `${origin}${item.proxyUrl}` : "";
-  const fullStreamUrl = item?.streamUrl ? `${origin}${item.streamUrl}` : "";
-  const preferredDownloadUrl =
-    qrMode === "direct" && item?.dlink ? item.dlink : fullProxyUrl || item?.dlink || "";
+  const fullInlineStreamUrl = item?.proxyUrl ? `${origin}${item.proxyUrl}&inline=1` : "";
+  const downloadTargetUrl = fullProxyUrl || item?.dlink || "";
 
   useEffect(() => {
-    if (!item || !preferredDownloadUrl) {
+    if (!item || !downloadTargetUrl) {
       setQrDataUrl("");
       return;
     }
     let active = true;
-    QRCode.toDataURL(preferredDownloadUrl, {
+    QRCode.toDataURL(downloadTargetUrl, {
       width: 220,
       margin: 2,
       color: { dark: "#1D1D1F", light: "#FFFFFF" },
@@ -66,26 +63,25 @@ export function ExportModal({ item, onClose }: ExportModalProps) {
     return () => {
       active = false;
     };
-  }, [item, preferredDownloadUrl]);
+  }, [item, downloadTargetUrl]);
 
   const commandText = useMemo(() => {
     if (!item) return "";
-    const dlTarget = preferredDownloadUrl;
     switch (activeTab) {
       case "direct":
-        return dlTarget;
+        return downloadTargetUrl;
       case "aria2":
-        return dlTarget ? buildAria2Command(item.name, dlTarget) : "";
+        return downloadTargetUrl ? buildAria2Command(item.name, downloadTargetUrl) : "";
       case "curl":
-        return dlTarget ? buildCurlCommand(item.name, dlTarget) : "";
+        return downloadTargetUrl ? buildCurlCommand(item.name, downloadTargetUrl) : "";
       case "vlc":
-        return fullStreamUrl
-          ? buildVlcCommand(fullStreamUrl)
-          : dlTarget
-            ? buildVlcCommand(dlTarget)
+        return fullInlineStreamUrl
+          ? buildVlcCommand(fullInlineStreamUrl)
+          : downloadTargetUrl
+            ? buildVlcCommand(downloadTargetUrl)
             : "";
     }
-  }, [item, activeTab, preferredDownloadUrl, fullStreamUrl]);
+  }, [item, activeTab, downloadTargetUrl, fullInlineStreamUrl]);
 
   if (!item) return null;
 
@@ -146,6 +142,7 @@ export function ExportModal({ item, onClose }: ExportModalProps) {
           <div className="flex flex-col items-center gap-4 rounded-xl bg-[var(--bg-surface)] p-4 sm:flex-row">
             <div className="flex h-[168px] w-[168px] shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-2">
               {qrDataUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={qrDataUrl}
                   alt={`QR code to download ${item.name}`}
@@ -160,38 +157,12 @@ export function ExportModal({ item, onClose }: ExportModalProps) {
               )}
             </div>
 
-            <div className="flex-1 space-y-3 text-center sm:text-left">
+            <div className="flex-1 space-y-2 text-center sm:text-left">
               <p className="text-sm font-medium text-[var(--ink-primary)]">
-                Scan with your phone camera to start downloading right away.
+                Scan with your phone camera to download directly.
               </p>
-              <div className="inline-flex rounded-xl bg-[var(--bg-page)] p-1 border border-[var(--border-subtle)]">
-                <button
-                  type="button"
-                  disabled={!item.dlink}
-                  onClick={() => setQrMode("direct")}
-                  className={`min-h-[38px] rounded-lg px-3.5 text-xs font-medium transition-colors ${
-                    qrMode === "direct"
-                      ? "bg-[var(--accent)] text-[var(--accent-ink)]"
-                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:opacity-40"
-                  }`}
-                >
-                  Direct CDN
-                </button>
-                <button
-                  type="button"
-                  disabled={!item.proxyUrl}
-                  onClick={() => setQrMode("proxy")}
-                  className={`min-h-[38px] rounded-lg px-3.5 text-xs font-medium transition-colors ${
-                    qrMode === "proxy"
-                      ? "bg-[var(--accent)] text-[var(--accent-ink)]"
-                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:opacity-40"
-                  }`}
-                >
-                  Server Proxy
-                </button>
-              </div>
-              <p className="text-xs text-[var(--ink-secondary)]">
-                Direct CDN is fastest for multi-GB files. Switch to Server Proxy if your mobile browser gets a 403 error.
+              <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+                Signed proxy links work immediately in mobile browsers, IDM, Aria2, and VLC without needing a TeraBox login (valid for 30 minutes).
               </p>
             </div>
           </div>

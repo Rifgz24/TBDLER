@@ -6,6 +6,7 @@ export interface ProxyTokenPayload {
   u: string;
   f: string;
   m: ProxyTokenMode;
+  c?: number;
   exp: number;
 }
 
@@ -28,7 +29,7 @@ function signDigest(encodedPayload: string, secret: string): string {
 }
 
 export function createProxyToken(
-  input: { url: string; filename: string; mode: ProxyTokenMode },
+  input: { url: string; filename: string; mode: ProxyTokenMode; cookieSlotId?: number },
   ttlSeconds = DEFAULT_TTL_SECONDS,
   secretOverride?: string
 ): string {
@@ -37,6 +38,7 @@ export function createProxyToken(
     u: input.url,
     f: input.filename,
     m: input.mode,
+    ...(typeof input.cookieSlotId === "number" ? { c: input.cookieSlotId } : {}),
     exp: Math.floor(Date.now() / 1000) + ttlSeconds,
   };
   const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");

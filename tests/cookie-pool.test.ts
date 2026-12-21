@@ -48,4 +48,12 @@ describe("Multi-cookie pool", () => {
     single.markFailure(0, 10_000, 1000);
     expect(single.acquire(2000)).toBeNull();
   });
+
+  it("prioritizes preferred slot ID and ignores stray cookie attributes", () => {
+    const pool = CookiePool.fromEnv("tokenA, Expires=Mon, Path=/, tokenB");
+    expect(pool.size).toBe(2);
+
+    const ordered = pool.getOrderedSlots(1);
+    expect(ordered.map((s) => s.id)).toEqual([1, 0]);
+  });
 });
