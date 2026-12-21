@@ -14,8 +14,9 @@ const BROWSER_USER_AGENT =
 
 const TERABOX_API_HOSTS = [
   "https://dm.terabox.com",
-  "https://dm.terabox.app",
   "https://www.1024terabox.com",
+  "https://www.1024tera.com",
+  "https://dm.terabox.app",
 ] as const;
 
 const STREAM_TIERS = [
@@ -384,15 +385,18 @@ async function callShareList(
     site_referer: `${meta.effectiveHost}/`,
     shorturl: shortUrlValue,
     root: options.dir ? "0" : "1",
-    page: "1",
-    num: "100",
-    order: "name",
-    desc: "0",
   });
+
+  if (options.dir) {
+    params.set("dir", options.dir);
+    params.set("page", "1");
+    params.set("num", "100");
+    params.set("by", "name");
+    params.set("order", "asc");
+  }
 
   if (meta.jsToken) params.set("jsToken", meta.jsToken);
   if (meta.dpLogId) params.set("dp-logid", meta.dpLogId);
-  if (options.dir) params.set("dir", options.dir);
   if (options.pwd) params.set("pwd", options.pwd);
 
   const listUrl = `${meta.effectiveHost}/share/list?${params.toString()}`;
@@ -437,10 +441,16 @@ function buildResultFromPayload(
 ): ResolveShareResult {
   const rawList = Array.isArray(payload.list) ? payload.list : [];
   if (rawList.length === 0 && !input.dir) {
+    console.warn("[tbdler:resolve] empty list from upstream", {
+      host: meta.effectiveHost,
+      errno: payload.errno,
+      keys: Object.keys(payload),
+      slotId: cookieSlotId,
+    });
     throw new TeraBoxResolveError(
       "NOT_FOUND",
       "No files were found in this TeraBox share link.",
-      false
+      true
     );
   }
 
@@ -604,11 +614,17 @@ async function resolveWithCookie(
       }
 
       if (typeof payload.errno === "number" && payload.errno !== 0) {
+        console.warn("[tbdler:resolve] upstream errno", {
+          host: meta.effectiveHost,
+          errno: payload.errno,
+          errmsg: payload.errmsg,
+          slotId: cookieSlotId,
+        });
         const mapped = mapTeraBoxErrno(payload.errno, payload.errmsg);
         if (mapped.code === "RATE_LIMITED") {
           throw mapped;
         }
-        if (payload.errno === 105) {
+        if (payload.errno === 105 || payload.errno === -21) {
           lastHostErr = mapped;
           continue;
         }
