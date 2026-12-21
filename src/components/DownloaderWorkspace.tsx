@@ -17,6 +17,7 @@ import {
   MoonIcon,
   SunIcon,
 } from "./Icons";
+import { ImagePreviewModal } from "./ImagePreviewModal";
 import { TurnstileWidget } from "./TurnstileWidget";
 import { VideoPlayerModal } from "./VideoPlayerModal";
 
@@ -59,6 +60,7 @@ export function DownloaderWorkspace() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [playingItem, setPlayingItem] = useState<TeraBoxFileItem | null>(null);
+  const [previewImageIndex, setPreviewImageIndex] = useState<number | null>(null);
   const [exportItem, setExportItem] = useState<TeraBoxFileItem | null>(null);
   const [health, setHealth] = useState<HealthPayload | null>(null);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
@@ -282,6 +284,13 @@ export function DownloaderWorkspace() {
   }
 
   const activeEntry = batchEntries[activeEntryIndex] ?? null;
+  const activeImages =
+    activeEntry?.data?.items.filter((item) => !item.isDir && item.category === "image") ?? [];
+
+  function handlePreviewImage(item: TeraBoxFileItem) {
+    const idx = activeImages.findIndex((img) => img.fsId === item.fsId && img.path === item.path);
+    setPreviewImageIndex(idx >= 0 ? idx : 0);
+  }
 
   return (
     <div className="flex min-h-dvh flex-col bg-[var(--bg-page)] text-[var(--ink-primary)]">
@@ -558,6 +567,7 @@ export function DownloaderWorkspace() {
                 loadingFolder={loadingFolder}
                 onNavigateDir={handleNavigateDir}
                 onPlayVideo={setPlayingItem}
+                onPreviewImage={handlePreviewImage}
                 onOpenExport={setExportItem}
               />
             ) : activeEntry?.error ? (
@@ -618,6 +628,13 @@ export function DownloaderWorkspace() {
       </footer>
 
       <VideoPlayerModal item={playingItem} onClose={() => setPlayingItem(null)} />
+      <ImagePreviewModal
+        images={activeImages}
+        activeIndex={previewImageIndex}
+        onChangeIndex={setPreviewImageIndex}
+        onClose={() => setPreviewImageIndex(null)}
+        onOpenExport={setExportItem}
+      />
       <ExportModal item={exportItem} onClose={() => setExportItem(null)} />
       <HistoryDrawer
         open={historyOpen}

@@ -69,7 +69,7 @@ export async function GET(request: NextRequest) {
 
   const upstreamHeaders: Record<string, string> = {
     "User-Agent": BROWSER_UA,
-    Referer: "https://www.1024terabox.com/",
+    Referer: "https://dm.terabox.com/",
     Accept: "*/*",
   };
 

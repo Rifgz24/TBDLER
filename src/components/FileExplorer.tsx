@@ -15,6 +15,7 @@ import {
   ChevronRightIcon,
   CopyIcon,
   DownloadIcon,
+  EyeIcon,
   FileIcon,
   FolderIcon,
   ImageIcon,
@@ -29,6 +30,7 @@ interface FileExplorerProps {
   loadingFolder: boolean;
   onNavigateDir: (dirPath: string) => void;
   onPlayVideo: (item: TeraBoxFileItem) => void;
+  onPreviewImage: (item: TeraBoxFileItem) => void;
   onOpenExport: (item: TeraBoxFileItem) => void;
 }
 
@@ -57,12 +59,14 @@ export function FileExplorer({
   loadingFolder,
   onNavigateDir,
   onPlayVideo,
+  onPreviewImage,
   onOpenExport,
 }: FileExplorerProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
   const [sortMode, setSortMode] = useState<SortMode>("name");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [brokenThumbs, setBrokenThumbs] = useState<Set<string>>(new Set());
   const [batchFeedback, setBatchFeedback] = useState<string>("");
 
   const breadcrumbs = useMemo(() => {
@@ -375,13 +379,17 @@ export function FileExplorer({
                     )}
 
                     <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[var(--bg-surface)] text-[var(--ink-secondary)]">
-                      {item.thumbnail ? (
+                      {item.thumbnail && !brokenThumbs.has(item.fsId) ? (
+                        // eslint-disable-next-line @next/next/no-img-element
                         <img
                           src={item.thumbnail}
                           alt={`Thumbnail for ${item.name}`}
                           width={48}
                           height={48}
                           loading="lazy"
+                          onError={() =>
+                            setBrokenThumbs((prev) => new Set(prev).add(item.fsId))
+                          }
                           className="h-12 w-12 object-cover"
                         />
                       ) : (
@@ -395,6 +403,22 @@ export function FileExplorer({
                           type="button"
                           onClick={() => onNavigateDir(item.path)}
                           className="block max-w-full truncate text-left text-sm font-semibold text-[var(--accent)] hover:underline"
+                        >
+                          {item.name}
+                        </button>
+                      ) : item.category === "image" ? (
+                        <button
+                          type="button"
+                          onClick={() => onPreviewImage(item)}
+                          className="block max-w-full truncate text-left text-sm font-medium text-[var(--ink-primary)] hover:text-[var(--accent)] hover:underline"
+                        >
+                          {item.name}
+                        </button>
+                      ) : item.category === "video" ? (
+                        <button
+                          type="button"
+                          onClick={() => onPlayVideo(item)}
+                          className="block max-w-full truncate text-left text-sm font-medium text-[var(--ink-primary)] hover:text-[var(--accent)] hover:underline"
                         >
                           {item.name}
                         </button>
@@ -423,6 +447,16 @@ export function FileExplorer({
                       </button>
                     ) : (
                       <>
+                        {item.category === "image" && (
+                          <button
+                            type="button"
+                            onClick={() => onPreviewImage(item)}
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)]"
+                          >
+                            <EyeIcon width={15} height={15} />
+                            <span>Preview</span>
+                          </button>
+                        )}
                         {item.category === "video" && (
                           <button
                             type="button"

@@ -129,6 +129,8 @@ function buildStreamOptions(
   shareId: string,
   fsId: string,
   jsToken: string,
+  sign: string,
+  timestamp: string,
   filename: string
 ): StreamQualityOption[] {
   if (!uk || !shareId || !fsId) return [];
@@ -147,9 +149,9 @@ function buildStreamOptions(
       check_blue: "1",
       client: "web",
     });
-    if (jsToken) {
-      params.set("jsToken", jsToken);
-    }
+    if (jsToken) params.set("jsToken", jsToken);
+    if (sign) params.set("sign", sign);
+    if (timestamp) params.set("timestamp", timestamp);
     const upstreamUrl = `${apiBase}/share/streaming?${params.toString()}`;
     const token = createProxyToken({
       url: upstreamUrl,
@@ -166,7 +168,14 @@ function buildStreamOptions(
 
 function normalizeRawItem(
   raw: RawShareListItem,
-  context: { apiBase: string; uk: string; shareId: string; jsToken: string }
+  context: {
+    apiBase: string;
+    uk: string;
+    shareId: string;
+    jsToken: string;
+    sign: string;
+    timestamp: string;
+  }
 ): TeraBoxFileItem {
   const name = raw.server_filename || "Unnamed file";
   const isDir = String(raw.isdir ?? "0") === "1";
@@ -199,6 +208,8 @@ function normalizeRawItem(
       context.shareId,
       fsId,
       context.jsToken,
+      context.sign,
+      context.timestamp,
       name
     );
     streamUrl = streamQualities[0]?.url ?? null;
@@ -458,6 +469,8 @@ async function resolveWithCookie(
           uk,
           shareId,
           jsToken: meta.jsToken,
+          sign: meta.sign,
+          timestamp: meta.timestamp,
         })
       );
 
@@ -550,6 +563,8 @@ async function resolveWithFallbackApi(input: {
       uk,
       shareId,
       jsToken: "",
+      sign: "",
+      timestamp: "",
     })
   );
 
