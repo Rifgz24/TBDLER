@@ -14,20 +14,23 @@ export interface CookiePoolStatus {
 const DEFAULT_COOLDOWN_MS = 5 * 60 * 1000;
 const IGNORED_COOKIE_ATTR_PREFIX = /^(expires|max-age|path|domain|samesite|secure|httponly)\b/i;
 
+const RAW_NDUS_VALUE_PATTERN = /^[A-Za-z0-9+/_\-~.%]+={0,2}$/;
+
 function normalizeCookieEntry(raw: string): string {
   const cleaned = raw.trim();
   if (!cleaned) return "";
   if (IGNORED_COOKIE_ATTR_PREFIX.test(cleaned)) return "";
 
-  if (cleaned.includes("=")) {
-    // Keep entries that look like real cookie pairs (e.g. "ndus=...")
-    if (/(^|;\s*)ndus\s*=/i.test(cleaned)) return cleaned;
+  if (/(^|;\s*)ndus\s*=/i.test(cleaned)) {
     return cleaned;
   }
 
-  // Raw ndus value should not contain whitespace
-  if (/\s/.test(cleaned)) return "";
-  return `ndus=${cleaned}`;
+  // Raw ndus values may end in base64 "=" or "==" padding and must still get prefixed.
+  if (RAW_NDUS_VALUE_PATTERN.test(cleaned)) {
+    return `ndus=${cleaned}`;
+  }
+
+  return "";
 }
 
 export class CookiePool {

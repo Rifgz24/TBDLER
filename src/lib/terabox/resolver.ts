@@ -786,6 +786,9 @@ async function resolveWithCookie(
           err.code === "COOKIE_UNAVAILABLE" ||
           err.code === "RATE_LIMITED"
         ) {
+          if (err.code === "COOKIE_UNAVAILABLE" && lastHostErr?.code === "RATE_LIMITED") {
+            throw lastHostErr;
+          }
           throw err;
         }
         lastHostErr = err;

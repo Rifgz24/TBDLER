@@ -50,10 +50,18 @@ describe("Multi-cookie pool", () => {
   });
 
   it("prioritizes preferred slot ID and ignores stray cookie attributes", () => {
-    const pool = CookiePool.fromEnv("tokenA, Expires=Mon, Path=/, tokenB");
+    const pool = CookiePool.fromEnv("tokenA, Expires=Mon, Path=/, lang=en, tokenB");
     expect(pool.size).toBe(2);
 
     const ordered = pool.getOrderedSlots(1);
     expect(ordered.map((s) => s.id)).toEqual([1, 0]);
+  });
+
+  it("prefixes raw ndus values even when they end in base64 padding", () => {
+    const pool = CookiePool.fromEnv("Yq9abc123=, Yq9def456==, browserid=x; ndus=Yq9ghi789==");
+    expect(pool.size).toBe(3);
+    expect(pool.getById(0)?.cookieHeader).toBe("ndus=Yq9abc123=");
+    expect(pool.getById(1)?.cookieHeader).toBe("ndus=Yq9def456==");
+    expect(pool.getById(2)?.cookieHeader).toBe("browserid=x; ndus=Yq9ghi789==");
   });
 });
