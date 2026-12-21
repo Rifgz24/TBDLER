@@ -50,6 +50,9 @@ const MAX_HISTORY_ITEMS = 30;
 export function DownloaderWorkspace() {
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const initHandledRef = useRef(false);
+  const resolveLinksRef = useRef<(overrideInput?: string, overridePwd?: string) => Promise<void>>(
+    async () => {}
+  );
   const turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? "";
 
   const [theme, setTheme] = useState<"light" | "dark">("light");
@@ -168,6 +171,8 @@ export function DownloaderWorkspace() {
     [rawInput, passcode, turnstileSiteKey, turnstileToken, persistHistory]
   );
 
+  resolveLinksRef.current = resolveLinks;
+
   // Confirm before refresh/close when links, results, or ZIP work are active
   useEffect(() => {
     const hasActiveWork =
@@ -233,7 +238,7 @@ export function DownloaderWorkspace() {
           setShowPasscode(true);
         }
         if (!turnstileSiteKey) {
-          void resolveLinks(sharedUrl, sharedPwd);
+          void resolveLinksRef.current(sharedUrl, sharedPwd);
         }
       } else {
         try {
@@ -244,7 +249,16 @@ export function DownloaderWorkspace() {
               setInputMode(parsed.inputMode);
             }
             if (typeof parsed.rawInput === "string") setRawInput(parsed.rawInput);
-            if (Array.isArray(parsed.batchEntries)) setBatchEntries(parsed.batchEntries);
+            if (Array.isArray(parsed.batchEntries)) {
+              const hasBrokenFiles = parsed.batchEntries.some((entry) =>
+                entry.data?.items.some((it) => !it.isDir && !it.proxyUrl)
+              );
+              if (hasBrokenFiles && parsed.rawInput?.trim() && !turnstileSiteKey) {
+                void resolveLinksRef.current(parsed.rawInput);
+              } else {
+                setBatchEntries(parsed.batchEntries);
+              }
+            }
             if (typeof parsed.activeEntryIndex === "number") {
               setActiveEntryIndex(parsed.activeEntryIndex);
             }
@@ -276,7 +290,7 @@ export function DownloaderWorkspace() {
     };
     window.addEventListener("beforeinstallprompt", onBeforeInstall);
     return () => window.removeEventListener("beforeinstallprompt", onBeforeInstall);
-  }, [resolveLinks, turnstileSiteKey]);
+  }, [turnstileSiteKey]);
 
   function toggleTheme() {
     const next = theme === "dark" ? "light" : "dark";

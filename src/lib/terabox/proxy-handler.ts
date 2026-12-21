@@ -183,23 +183,26 @@ export async function handleProxyRequest(request: NextRequest): Promise<NextResp
   const rangeHeader = request.headers.get("range");
   const pool = getSharedCookiePool();
   const orderedSlots = pool.getOrderedSlots(verified.c);
-  const cookieCandidates: Array<string | null> =
-    orderedSlots.length > 0 ? orderedSlots.map((s) => s.cookieHeader) : [null];
+  const slotCandidates: Array<{ id: number | null; cookieHeader: string | null }> =
+    orderedSlots.length > 0
+      ? orderedSlots.map((s) => ({ id: s.id, cookieHeader: s.cookieHeader }))
+      : [{ id: null, cookieHeader: null }];
 
   let upstreamRes: Response | null = null;
   let lastErrorText = "Could not reach TeraBox file server.";
 
-  for (const cookieHeader of cookieCandidates) {
+  for (const candidate of slotCandidates) {
     try {
       const result = await resolveUpstreamWithCookie(
         verified.u,
-        cookieHeader,
+        candidate.cookieHeader,
         rangeHeader,
         preferRedirect,
         request.signal
       );
 
       if (result.redirectLocation) {
+        if (candidate.id !== null) pool.markSuccess(candidate.id);
         return NextResponse.redirect(result.redirectLocation, {
           status: 302,
           headers: {
@@ -210,11 +213,15 @@ export async function handleProxyRequest(request: NextRequest): Promise<NextResp
       }
 
       if (result.finalResponse) {
+        if (candidate.id !== null) pool.markSuccess(candidate.id);
         upstreamRes = result.finalResponse;
         break;
       }
 
       if (result.errorText) {
+        if (candidate.id !== null && result.errorText.includes("31045")) {
+          pool.markFailure(candidate.id);
+        }
         lastErrorText = result.errorText;
       }
     } catch (err) {

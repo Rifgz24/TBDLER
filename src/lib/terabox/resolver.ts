@@ -482,6 +482,19 @@ async function resolveWithCookie(
         })
       );
 
+      // An expired or invalid ndus cookie still gets errno=0 metadata from /share/list
+      // but omits `dlink` on every file. Treat that as a cookie failure so the pool
+      // immediately fails over to the next healthy cookie in the same request.
+      const hasRegularFiles = items.some((it) => !it.isDir);
+      const hasAnyDownloadLink = items.some((it) => !it.isDir && Boolean(it.proxyUrl));
+      if (hasRegularFiles && !hasAnyDownloadLink) {
+        throw new TeraBoxResolveError(
+          "COOKIE_UNAVAILABLE",
+          "TeraBox session cookie returned files without download links (cookie invalid or expired).",
+          true
+        );
+      }
+
       const inferredTitle =
         payload.title?.trim() ||
         meta.title ||
