@@ -564,6 +564,7 @@ export function DownloaderWorkspace() {
             {activeEntry?.ok && activeEntry.data ? (
               <FileExplorer
                 share={activeEntry.data}
+                passcode={passcode.trim() || undefined}
                 loadingFolder={loadingFolder}
                 onNavigateDir={handleNavigateDir}
                 onPlayVideo={setPlayingItem}

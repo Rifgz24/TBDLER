@@ -16,7 +16,7 @@ const ALLOWED_UPSTREAM_HOST_SUFFIXES = [
 
 const IPV4_REGEX = /^\d{1,3}(\.\d{1,3}){3}$/;
 
-export function isAllowedUpstreamUrl(rawUrl: string): boolean {
+export function isSafePublicHttpsUrl(rawUrl: string): boolean {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -33,7 +33,14 @@ export function isAllowedUpstreamUrl(rawUrl: string): boolean {
   }
 
   const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
-  if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+  if (
+    !host ||
+    !host.includes(".") ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal")
+  ) {
     return false;
   }
 
@@ -41,6 +48,15 @@ export function isAllowedUpstreamUrl(rawUrl: string): boolean {
     return false;
   }
 
+  return true;
+}
+
+export function isAllowedUpstreamUrl(rawUrl: string): boolean {
+  if (!isSafePublicHttpsUrl(rawUrl)) {
+    return false;
+  }
+
+  const host = new URL(rawUrl).hostname.toLowerCase().replace(/\.$/, "");
   return ALLOWED_UPSTREAM_HOST_SUFFIXES.some(
     (suffix) => host === suffix || host.endsWith(`.${suffix}`)
   );

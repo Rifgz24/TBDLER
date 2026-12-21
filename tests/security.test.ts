@@ -4,6 +4,7 @@ import { SlidingWindowRateLimiter } from "@/lib/security/rate-limit";
 import {
   buildContentDisposition,
   isAllowedUpstreamUrl,
+  isSafePublicHttpsUrl,
   sanitizeFilename,
 } from "@/lib/security/url-guard";
 
@@ -23,6 +24,12 @@ describe("Security guards", () => {
     expect(isAllowedUpstreamUrl("https://localhost:3000/api/health")).toBe(false);
     expect(isAllowedUpstreamUrl("https://evil-terabox.com/file")).toBe(false);
     expect(isAllowedUpstreamUrl("https://user:pass@d.1024tera.com/file")).toBe(false);
+
+    // Redirect CDN guard allows public HTTPS CDNs but blocks private/local/IP/HTTP
+    expect(isSafePublicHttpsUrl("https://d-jp02-zen.teraboxcdn.net/file/123")).toBe(true);
+    expect(isSafePublicHttpsUrl("https://169.254.169.254/latest/meta-data")).toBe(false);
+    expect(isSafePublicHttpsUrl("https://localhost/internal")).toBe(false);
+    expect(isSafePublicHttpsUrl("http://cdn.example.com/file")).toBe(false);
   });
 
   it("sanitizes filenames against header injection and traversal", () => {

@@ -1,5 +1,5 @@
 import { createProxyToken } from "@/lib/security/proxy-token";
-import { isAllowedUpstreamUrl } from "@/lib/security/url-guard";
+import { isAllowedUpstreamUrl, sanitizeFilename } from "@/lib/security/url-guard";
 import { getSharedCookiePool } from "./cookie-pool";
 import { classifyFileCategory, parseTeraBoxUrl } from "./domains";
 import {
@@ -200,7 +200,8 @@ function normalizeRawItem(
       mode: "download",
       cookieSlotId: context.cookieSlotId,
     });
-    proxyUrl = `/api/proxy?token=${encodeURIComponent(token)}`;
+    const safePathName = encodeURIComponent(sanitizeFilename(name));
+    proxyUrl = `/api/proxy/${safePathName}?token=${encodeURIComponent(token)}`;
   }
 
   let streamQualities: StreamQualityOption[] = [];

@@ -9,6 +9,10 @@ import type {
   TeraBoxFileItem,
 } from "@/lib/terabox/types";
 import {
+  downloadSelectionAsZip,
+  type ZipProgressState,
+} from "@/lib/terabox/zip-download";
+import {
   ArchiveIcon,
   AudioIcon,
   CheckIcon,
@@ -27,6 +31,7 @@ import {
 
 interface FileExplorerProps {
   share: ResolveShareResult;
+  passcode?: string;
   loadingFolder: boolean;
   onNavigateDir: (dirPath: string) => void;
   onPlayVideo: (item: TeraBoxFileItem) => void;
@@ -54,18 +59,9 @@ function CategoryGlyph({ category }: { category: FileCategory }) {
   }
 }
 
-function triggerBrowserDownload(url: string, filename: string) {
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.rel = "noopener noreferrer";
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-}
-
 export function FileExplorer({
   share,
+  passcode,
   loadingFolder,
   onNavigateDir,
   onPlayVideo,
@@ -78,15 +74,18 @@ export function FileExplorer({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [brokenThumbs, setBrokenThumbs] = useState<Set<string>>(new Set());
   const [batchFeedback, setBatchFeedback] = useState<string>("");
-  const [batchProgress, setBatchProgress] = useState<{
-    current: number;
-    total: number;
-  } | null>(null);
-  const cancelBatchRef = useRef(false);
+  const [batchError, setBatchError] = useState<string>("");
+  const [zipProgress, setZipProgress] = useState<ZipProgressState | null>(null);
+  const zipAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setBatchError("");
+  }, [share.dir, share.shortUrl]);
 
   useEffect(() => {
     return () => {
-      cancelBatchRef.current = true;
+      zipAbortRef.current?.abort();
     };
   }, []);
 
@@ -130,13 +129,13 @@ export function FileExplorer({
     });
   }, [share.items, searchQuery, categoryFilter, sortMode]);
 
-  const selectableFiles = useMemo(
-    () => filteredItems.filter((item) => !item.isDir && Boolean(item.proxyUrl)),
+  const selectableItems = useMemo(
+    () => filteredItems.filter((item) => item.isDir || Boolean(item.proxyUrl)),
     [filteredItems]
   );
 
   const selectedItems = useMemo(
-    () => share.items.filter((item) => !item.isDir && selectedIds.has(item.fsId)),
+    () => share.items.filter((item) => selectedIds.has(item.fsId)),
     [share.items, selectedIds]
   );
 
@@ -154,64 +153,86 @@ export function FileExplorer({
 
   function toggleAllVisible() {
     const allSelected =
-      selectableFiles.length > 0 &&
-      selectableFiles.every((item) => selectedIds.has(item.fsId));
+      selectableItems.length > 0 &&
+      selectableItems.every((item) => selectedIds.has(item.fsId));
 
     if (allSelected) {
       setSelectedIds(new Set());
     } else {
-      setSelectedIds(new Set(selectableFiles.map((item) => item.fsId)));
+      setSelectedIds(new Set(selectableItems.map((item) => item.fsId)));
     }
   }
 
-  async function startBatchDownload(itemsToDownload: TeraBoxFileItem[]) {
-    const queue = itemsToDownload.filter((item) => !item.isDir && item.proxyUrl);
-    if (queue.length === 0) return;
+  async function startZipDownload(itemsToZip: TeraBoxFileItem[], archiveLabel: string) {
+    if (itemsToZip.length === 0 || zipProgress) return;
 
-    cancelBatchRef.current = false;
+    const controller = new AbortController();
+    zipAbortRef.current = controller;
+    setBatchError("");
     setBatchFeedback("");
-    setBatchProgress({ current: 0, total: queue.length });
+    setZipProgress({
+      phase: "scanning",
+      current: 0,
+      total: itemsToZip.length,
+      currentFile: archiveLabel,
+    });
 
-    for (let i = 0; i < queue.length; i++) {
-      if (cancelBatchRef.current) break;
-      const item = queue[i];
-      setBatchProgress({ current: i + 1, total: queue.length });
-      if (item.proxyUrl) {
-        triggerBrowserDownload(item.proxyUrl, item.name);
+    try {
+      const result = await downloadSelectionAsZip({
+        selectedItems: itemsToZip,
+        shareUrl: share.inputUrl,
+        baseDir: share.dir,
+        zipName: archiveLabel,
+        pwd: passcode || undefined,
+        signal: controller.signal,
+        onProgress: setZipProgress,
+      });
+
+      const skipNote =
+        result.skippedCount > 0 ? ` (${result.skippedCount} skipped)` : "";
+      setBatchFeedback(
+        `Saved ZIP with ${result.fileCount} ${result.fileCount === 1 ? "file" : "files"}${skipNote}.`
+      );
+      window.setTimeout(() => setBatchFeedback(""), 4500);
+    } catch (err) {
+      if (controller.signal.aborted) {
+        setBatchFeedback("ZIP download cancelled.");
+        window.setTimeout(() => setBatchFeedback(""), 2500);
+      } else {
+        setBatchError(
+          err instanceof Error ? err.message : "Failed to create ZIP archive."
+        );
       }
-      if (i < queue.length - 1) {
-        await new Promise((resolve) => window.setTimeout(resolve, 750));
-      }
+    } finally {
+      setZipProgress(null);
+      zipAbortRef.current = null;
     }
-
-    const cancelled = cancelBatchRef.current;
-    setBatchProgress(null);
-    setBatchFeedback(
-      cancelled
-        ? "Batch download stopped."
-        : `Started ${queue.length} ${queue.length === 1 ? "download" : "downloads"}.`
-    );
-    window.setTimeout(() => setBatchFeedback(""), 3000);
   }
 
   async function copyBatch(kind: "links" | "aria2") {
     const origin = typeof window !== "undefined" ? window.location.origin : "";
+    const fileOnly = selectedItems.filter((item) => !item.isDir);
+    if (fileOnly.length === 0) {
+      setBatchError("Open a folder or select files directly to copy Aria2/direct links.");
+      return;
+    }
+    setBatchError("");
     const text =
       kind === "aria2"
-        ? buildBatchAria2Script(selectedItems, origin)
-        : buildBatchLinkList(selectedItems, origin);
+        ? buildBatchAria2Script(fileOnly, origin)
+        : buildBatchLinkList(fileOnly, origin);
     if (!text) return;
 
     try {
       await navigator.clipboard.writeText(text);
       setBatchFeedback(
         kind === "aria2"
-          ? `Copied ${selectedItems.length} Aria2 commands`
-          : `Copied ${selectedItems.length} links`
+          ? `Copied ${fileOnly.length} Aria2 commands`
+          : `Copied ${fileOnly.length} links`
       );
       window.setTimeout(() => setBatchFeedback(""), 2200);
     } catch {
-      setBatchFeedback("Clipboard permission blocked.");
+      setBatchError("Clipboard permission blocked by browser.");
     }
   }
 
@@ -224,6 +245,9 @@ export function FileExplorer({
     { id: "document", label: "Document" },
     { id: "folder", label: "Folder" },
   ];
+
+  const hasFolderOrMulti =
+    selectableItems.length > 1 || selectableItems.some((item) => item.isDir);
 
   return (
     <section
@@ -266,15 +290,15 @@ export function FileExplorer({
           <p className="text-xs tabular-nums text-[var(--ink-secondary)]">
             {share.items.length} {share.items.length === 1 ? "item" : "items"}
           </p>
-          {selectableFiles.length > 1 && (
+          {hasFolderOrMulti && (
             <button
               type="button"
-              disabled={batchProgress !== null}
-              onClick={() => startBatchDownload(selectableFiles)}
+              disabled={zipProgress !== null}
+              onClick={() => startZipDownload(selectableItems, share.title)}
               className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-60"
             >
-              <DownloadIcon width={15} height={15} />
-              <span>Download All ({selectableFiles.length})</span>
+              <ArchiveIcon width={15} height={15} />
+              <span>Download ZIP ({selectableItems.length})</span>
             </button>
           )}
         </div>
@@ -313,13 +337,13 @@ export function FileExplorer({
             <option value="size-asc">Smallest first</option>
           </select>
 
-          {selectableFiles.length > 1 && (
+          {selectableItems.length > 1 && (
             <button
               type="button"
               onClick={toggleAllVisible}
               className="min-h-[44px] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-page)] px-3.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)] sm:text-sm"
             >
-              {selectableFiles.every((f) => selectedIds.has(f.fsId))
+              {selectableItems.every((f) => selectedIds.has(f.fsId))
                 ? "Unselect All"
                 : "Select All"}
             </button>
@@ -354,40 +378,56 @@ export function FileExplorer({
         })}
       </div>
 
-      {(selectedItems.length > 0 || batchProgress || batchFeedback) && (
+      {batchError && (
+        <div
+          role="alert"
+          className="mt-3.5 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-bg)] px-4 py-3 text-xs text-[var(--danger-ink)] sm:text-sm"
+        >
+          {batchError}
+        </div>
+      )}
+
+      {(selectedItems.length > 0 || zipProgress || batchFeedback) && (
         <div
           role="region"
-          aria-label="Batch download actions"
+          aria-label="Batch ZIP actions"
           className="mt-3.5 flex flex-col gap-2.5 rounded-xl border border-[var(--accent)] bg-[var(--accent-tint)] p-3 sm:flex-row sm:items-center sm:justify-between"
         >
-          <p className="text-xs font-medium text-[var(--ink-primary)] sm:text-sm">
-            {batchProgress
-              ? `Downloading ${batchProgress.current} / ${batchProgress.total}...`
+          <p className="min-w-0 truncate text-xs font-medium text-[var(--ink-primary)] sm:text-sm">
+            {zipProgress
+              ? zipProgress.phase === "scanning"
+                ? `Scanning folder ${zipProgress.current}/${zipProgress.total}: ${zipProgress.currentFile}`
+                : zipProgress.phase === "downloading"
+                  ? `Packing ${zipProgress.current}/${zipProgress.total}: ${zipProgress.currentFile}`
+                  : `Building ${zipProgress.currentFile}...`
               : selectedItems.length > 0
-                ? `${selectedItems.length} ${selectedItems.length === 1 ? "file" : "files"} selected${batchFeedback ? `: ${batchFeedback}` : ""}`
+                ? `${selectedItems.length} selected${batchFeedback ? `: ${batchFeedback}` : ""}`
                 : batchFeedback}
           </p>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {batchProgress ? (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {zipProgress ? (
               <button
                 type="button"
-                onClick={() => {
-                  cancelBatchRef.current = true;
-                }}
-                className="min-h-[44px] rounded-full bg-[var(--danger-bg)] px-4 text-xs font-semibold text-[var(--danger-ink)] border border-[var(--danger-border)]"
+                onClick={() => zipAbortRef.current?.abort()}
+                className="min-h-[44px] rounded-full border border-[var(--danger-border)] bg-[var(--danger-bg)] px-4 text-xs font-semibold text-[var(--danger-ink)]"
               >
-                Stop Batch
+                Cancel ZIP
               </button>
             ) : selectedItems.length > 0 ? (
               <>
                 <button
                   type="button"
-                  onClick={() => startBatchDownload(selectedItems)}
+                  onClick={() =>
+                    startZipDownload(
+                      selectedItems,
+                      selectedItems.length === 1 ? selectedItems[0].name : share.title
+                    )
+                  }
                   className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
                 >
-                  <DownloadIcon width={15} height={15} />
-                  <span>Download ({selectedItems.length})</span>
+                  <ArchiveIcon width={15} height={15} />
+                  <span>Download ZIP ({selectedItems.length})</span>
                 </button>
                 <button
                   type="button"
@@ -453,24 +493,20 @@ export function FileExplorer({
           <ul className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-page)]">
             {filteredItems.map((item) => {
               const checked = selectedIds.has(item.fsId);
-              const downloadHref = item.proxyUrl || null;
+              const downloadHref = item.proxyUrl ? `${item.proxyUrl}&redirect=1` : null;
               return (
                 <li
                   key={`${item.fsId}-${item.path}`}
                   className="flex flex-col gap-3 p-3 transition-colors hover:bg-[var(--bg-surface)] sm:p-3.5 md:flex-row md:items-center md:justify-between"
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
-                    {!item.isDir ? (
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleItem(item.fsId)}
-                        aria-label={`Select ${item.name}`}
-                        className="h-5 w-5 shrink-0 rounded accent-[var(--accent)]"
-                      />
-                    ) : (
-                      <span className="h-5 w-5 shrink-0" aria-hidden="true" />
-                    )}
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleItem(item.fsId)}
+                      aria-label={`Select ${item.name}`}
+                      className="h-5 w-5 shrink-0 rounded accent-[var(--accent)]"
+                    />
 
                     <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[var(--bg-surface)] text-[var(--ink-secondary)] sm:h-12 sm:w-12">
                       {item.thumbnail && !brokenThumbs.has(item.fsId) ? (
@@ -531,15 +567,28 @@ export function FileExplorer({
 
                   <div className="flex items-center justify-end gap-2 pl-7 md:shrink-0 md:pl-0">
                     {item.isDir ? (
-                      <button
-                        type="button"
-                        onClick={() => onNavigateDir(item.path)}
-                        aria-label={`Open folder ${item.name}`}
-                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 text-xs font-medium text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
-                      >
-                        <FolderIcon width={15} height={15} />
-                        <span>Open</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          disabled={zipProgress !== null}
+                          onClick={() => startZipDownload([item], item.name)}
+                          title={`Download folder ${item.name} as ZIP`}
+                          aria-label={`Download folder ${item.name} as ZIP`}
+                          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)] disabled:opacity-50 md:px-3.5"
+                        >
+                          <ArchiveIcon width={15} height={15} />
+                          <span className="hidden md:inline">ZIP</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onNavigateDir(item.path)}
+                          aria-label={`Open folder ${item.name}`}
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 text-xs font-medium text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
+                        >
+                          <FolderIcon width={15} height={15} />
+                          <span>Open</span>
+                        </button>
+                      </>
                     ) : (
                       <>
                         {item.category === "image" && (
@@ -569,7 +618,6 @@ export function FileExplorer({
                         {downloadHref && (
                           <a
                             href={downloadHref}
-                            download={item.name}
                             title={`Download ${item.name}`}
                             aria-label={`Download ${item.name}`}
                             className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] md:px-4"

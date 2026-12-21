@@ -56,6 +56,6 @@ describe("Download manager export helpers", () => {
     const script = buildBatchAria2Script(items, "https://tbdler.vercel.app");
     expect(script.split("\n")).toHaveLength(1);
     expect(script).toContain("clip.mp4");
-    expect(script).toContain("https://tbdler.vercel.app/api/proxy?token=abc");
+    expect(script).toContain("https://tbdler.vercel.app/api/proxy?token=abc&redirect=1");
   });
 });

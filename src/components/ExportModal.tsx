@@ -39,8 +39,8 @@ export function ExportModal({ item, onClose }: ExportModalProps) {
   }, [item, onClose]);
 
   const origin = typeof window !== "undefined" ? window.location.origin : "";
-  const fullProxyUrl = item?.proxyUrl ? `${origin}${item.proxyUrl}` : "";
-  const fullInlineStreamUrl = item?.proxyUrl ? `${origin}${item.proxyUrl}&inline=1` : "";
+  const fullProxyUrl = item?.proxyUrl ? `${origin}${item.proxyUrl}&redirect=1` : "";
+  const fullInlineStreamUrl = item?.proxyUrl ? `${origin}${item.proxyUrl}&inline=1&redirect=1` : "";
   const downloadTargetUrl = fullProxyUrl || item?.dlink || "";
 
   useEffect(() => {

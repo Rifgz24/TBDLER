@@ -25,7 +25,7 @@ export function resolvePreferredDownloadUrl(
   item: TeraBoxFileItem,
   origin: string
 ): string | null {
-  if (item.proxyUrl) return `${origin}${item.proxyUrl}`;
+  if (item.proxyUrl) return `${origin}${item.proxyUrl}&redirect=1`;
   if (item.dlink) return item.dlink;
   return null;
 }

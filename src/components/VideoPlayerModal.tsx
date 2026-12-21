@@ -17,29 +17,35 @@ function isBrowserNativeVideo(filename: string): boolean {
   return NATIVE_VIDEO_EXTS.has(ext);
 }
 
-type PlaybackMode = "proxy" | "hls";
+type PlaybackMode = "cdn" | "relay" | "hls";
 
 export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const backBtnRef = useRef<HTMLButtonElement | null>(null);
-  const [mode, setMode] = useState<PlaybackMode>("proxy");
+  const loadedRef = useRef(false);
+
+  const [mode, setMode] = useState<PlaybackMode>("cdn");
   const [selectedHlsIndex, setSelectedHlsIndex] = useState(0);
   const [statusMessage, setStatusMessage] = useState<string>("");
   const [copiedStream, setCopiedStream] = useState(false);
 
-  const inlineProxyUrl = item?.proxyUrl ? `${item.proxyUrl}&inline=1` : null;
+  const cdnRedirectUrl = item?.proxyUrl ? `${item.proxyUrl}&inline=1&redirect=1` : null;
+  const serverRelayUrl = item?.proxyUrl ? `${item.proxyUrl}&inline=1` : null;
+  const downloadUrl = item?.proxyUrl ? `${item.proxyUrl}&redirect=1` : null;
   const activeQuality = item?.streamQualities[selectedHlsIndex] ?? null;
 
   useEffect(() => {
     if (!item) return;
     setSelectedHlsIndex(0);
     setStatusMessage("");
+    loadedRef.current = false;
+
     if (item.proxyUrl && isBrowserNativeVideo(item.name)) {
-      setMode("proxy");
+      setMode("cdn");
     } else if (item.streamQualities.length > 0) {
       setMode("hls");
     } else {
-      setMode("proxy");
+      setMode("cdn");
     }
     backBtnRef.current?.focus();
   }, [item]);
@@ -59,7 +65,11 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
   }, [item, onClose]);
 
   const activeSourceUrl =
-    mode === "proxy" ? inlineProxyUrl : activeQuality?.url || inlineProxyUrl;
+    mode === "cdn"
+      ? cdnRedirectUrl
+      : mode === "relay"
+        ? serverRelayUrl
+        : activeQuality?.url || cdnRedirectUrl;
 
   useEffect(() => {
     const video = videoRef.current;
@@ -67,7 +77,31 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
 
     let hlsInstance: HlsType | null = null;
     let cancelled = false;
-    setStatusMessage("Loading video...");
+    loadedRef.current = false;
+
+    const label =
+      mode === "cdn"
+        ? "Connecting to CDN stream..."
+        : mode === "relay"
+          ? "Connecting via server relay..."
+          : `Loading HLS ${activeQuality?.label ?? ""}...`;
+    setStatusMessage(label);
+
+    // 12-second anti-hang watchdog: automatically switch layer if video stays stalled
+    const watchdog = window.setTimeout(() => {
+      if (cancelled || loadedRef.current) return;
+      if (mode === "cdn" && serverRelayUrl) {
+        setStatusMessage("CDN stream timed out. Switching to server relay...");
+        setMode("relay");
+      } else if (mode === "relay" && item.streamQualities.length > 0) {
+        setStatusMessage("Relay stream slow or blocked. Trying HLS...");
+        setMode("hls");
+      } else {
+        setStatusMessage(
+          "Video is taking too long to buffer in the browser. Use Open in Tab, Copy for VLC, or Download."
+        );
+      }
+    }, 12_000);
 
     const isHls = mode === "hls" && Boolean(activeQuality);
 
@@ -95,28 +129,24 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
         hlsInstance.loadSource(activeSourceUrl);
         hlsInstance.attachMedia(video);
         hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
-          if (!cancelled) setStatusMessage("");
+          if (!cancelled) {
+            loadedRef.current = true;
+            setStatusMessage("");
+          }
         });
         hlsInstance.on(Hls.Events.ERROR, (_event, data) => {
           if (!cancelled && data.fatal) {
-            if (inlineProxyUrl) {
+            if (cdnRedirectUrl && mode === "hls") {
               setStatusMessage(
-                "HLS stream unavailable on TeraBox for this file. Switched to Stream automatically."
-              );
-              setMode("proxy");
-            } else {
-              setStatusMessage(
-                "HLS stream unavailable. Copy the URL for VLC or download the file."
+                "HLS unavailable for this video. Try Stream, Open in Tab, or VLC."
               );
             }
           }
         });
-      } else if (inlineProxyUrl) {
-        setMode("proxy");
+      } else if (cdnRedirectUrl) {
+        setMode("cdn");
       } else {
-        setStatusMessage(
-          "Your browser does not support HLS playback. Copy the stream URL for VLC."
-        );
+        setStatusMessage("Browser does not support HLS. Use Open in Tab or Copy for VLC.");
       }
     }
 
@@ -124,13 +154,14 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
 
     return () => {
       cancelled = true;
+      window.clearTimeout(watchdog);
       if (hlsInstance) {
         hlsInstance.destroy();
       }
       video.removeAttribute("src");
       video.load();
     };
-  }, [item, activeSourceUrl, mode, activeQuality, inlineProxyUrl]);
+  }, [item, activeSourceUrl, mode, activeQuality, cdnRedirectUrl, serverRelayUrl]);
 
   if (!item) return null;
 
@@ -153,13 +184,18 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
   }
 
   function handleNativeVideoError() {
-    if (mode === "proxy" && item && item.streamQualities.length > 0) {
+    if (mode === "cdn" && serverRelayUrl) {
+      setMode("relay");
+      setStatusMessage("Direct CDN blocked by browser. Switching to server relay...");
+      return;
+    }
+    if (mode === "relay" && item && item.streamQualities.length > 0) {
       setMode("hls");
-      setStatusMessage("Direct stream failed. Trying HLS stream...");
+      setStatusMessage("Server relay failed. Trying HLS stream...");
       return;
     }
     setStatusMessage(
-      "Could not play this video in browser (codec or session expired). Try Download or Copy for VLC."
+      "Could not play this video inline (codec unsupported or session expired). Use Open in Tab, VLC URL, or Download."
     );
   }
 
@@ -202,11 +238,17 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
             ref={videoRef}
             controls
             playsInline
-            preload="auto"
+            preload="metadata"
             width={1280}
             height={720}
-            onLoadedMetadata={() => setStatusMessage("")}
-            onCanPlay={() => setStatusMessage("")}
+            onLoadedMetadata={() => {
+              loadedRef.current = true;
+              setStatusMessage("");
+            }}
+            onCanPlay={() => {
+              loadedRef.current = true;
+              setStatusMessage("");
+            }}
             onError={() => {
               if (mode !== "hls") handleNativeVideoError();
             }}
@@ -216,18 +258,32 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
 
         <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
           <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Playback source">
-            {inlineProxyUrl && (
+            {cdnRedirectUrl && (
               <button
                 type="button"
-                aria-pressed={mode === "proxy"}
-                onClick={() => setMode("proxy")}
+                aria-pressed={mode === "cdn"}
+                onClick={() => setMode("cdn")}
                 className={`min-h-[44px] rounded-full px-3.5 text-xs font-medium transition-colors sm:text-sm ${
-                  mode === "proxy"
+                  mode === "cdn"
                     ? "bg-[var(--accent)] text-[var(--accent-ink)]"
                     : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface-hover)]"
                 }`}
               >
-                Stream
+                CDN Fast
+              </button>
+            )}
+            {serverRelayUrl && (
+              <button
+                type="button"
+                aria-pressed={mode === "relay"}
+                onClick={() => setMode("relay")}
+                className={`min-h-[44px] rounded-full px-3.5 text-xs font-medium transition-colors sm:text-sm ${
+                  mode === "relay"
+                    ? "bg-[var(--accent)] text-[var(--accent-ink)]"
+                    : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface-hover)]"
+                }`}
+              >
+                Relay
               </button>
             )}
             {item.streamQualities.map((q, idx) => {
@@ -254,18 +310,27 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {cdnRedirectUrl && (
+              <a
+                href={cdnRedirectUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[44px] items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)] sm:text-sm"
+              >
+                Open Tab
+              </a>
+            )}
             <button
               type="button"
               onClick={handleCopyStream}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)] sm:text-sm"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)] sm:text-sm"
             >
               {copiedStream ? <CheckIcon width={16} height={16} /> : <CopyIcon width={16} height={16} />}
-              <span>{copiedStream ? "Copied" : "VLC URL"}</span>
+              <span>{copiedStream ? "Copied" : "VLC"}</span>
             </button>
-            {item.proxyUrl && (
+            {downloadUrl && (
               <a
-                href={item.proxyUrl}
-                download={item.name}
+                href={downloadUrl}
                 className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] sm:text-sm"
               >
                 <DownloadIcon width={16} height={16} />
