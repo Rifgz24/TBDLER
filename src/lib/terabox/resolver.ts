@@ -496,7 +496,7 @@ async function resolveWithCookie(
   cookieHeader: string,
   cookieSlotId: number
 ): Promise<ResolveShareResult> {
-  // Fast path: reuse cached jsToken for this cookie slot (skips 160 KB HTML download!)
+  // Reuse cached jsToken for this cookie slot to skip the 160 KB HTML fetch.
   const cachedSession = sessionTokenCache.get(cookieSlotId);
   if (cachedSession && cachedSession.expiresAt > Date.now()) {
     const fastMeta: SharePageMetadata = {
@@ -605,7 +605,7 @@ async function resolveWithCookie(
       return result;
     } catch (err) {
       if (err instanceof TeraBoxResolveError) {
-        // Do NOT waste time retrying 3 mirror hosts with an invalid/throttled cookie!
+        // Abort remaining mirror hosts immediately when the cookie itself is invalid or throttled.
         if (
           !err.retryable ||
           err.code === "COOKIE_UNAVAILABLE" ||

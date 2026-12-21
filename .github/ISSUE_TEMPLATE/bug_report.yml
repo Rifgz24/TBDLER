@@ -1,0 +1,32 @@
+name: Bug Report
+description: Report broken link resolution, playback issues, or UI bugs
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the issue and any exact error message shown in the UI or network response.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Paste a TeraBox share link (redact private links if needed)
+        2. Click Fetch Files
+        3. Click Play / Download / ZIP
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Browser, OS, and whether running locally or on Vercel.
+      placeholder: "Chrome 133 on Android / Vercel production"
+    validations:
+      required: true
