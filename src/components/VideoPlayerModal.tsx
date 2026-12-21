@@ -2,11 +2,19 @@
 
 import { useEffect, useRef, useState } from "react";
 import type HlsType from "hls.js";
+import { convertSrtToVtt } from "@/lib/terabox/subtitle";
 import type { TeraBoxFileItem } from "@/lib/terabox/types";
-import { ArrowLeftIcon, CheckIcon, CopyIcon, DownloadIcon } from "./Icons";
+import {
+  ArrowLeftIcon,
+  CheckIcon,
+  CopyIcon,
+  DownloadIcon,
+  SubtitleIcon,
+} from "./Icons";
 
 interface VideoPlayerModalProps {
   item: TeraBoxFileItem | null;
+  folderSubtitles?: TeraBoxFileItem[];
   onClose: () => void;
 }
 
@@ -19,15 +27,28 @@ function isBrowserNativeVideo(filename: string): boolean {
 
 type PlaybackMode = "cdn" | "relay" | "hls";
 
-export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
+interface ActiveSubtitle {
+  label: string;
+  url: string;
+}
+
+export function VideoPlayerModal({
+  item,
+  folderSubtitles = [],
+  onClose,
+}: VideoPlayerModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const backBtnRef = useRef<HTMLButtonElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const loadedRef = useRef(false);
 
   const [mode, setMode] = useState<PlaybackMode>("cdn");
   const [selectedHlsIndex, setSelectedHlsIndex] = useState(0);
   const [statusMessage, setStatusMessage] = useState<string>("");
   const [copiedStream, setCopiedStream] = useState(false);
+  const [subtitle, setSubtitle] = useState<ActiveSubtitle | null>(null);
+  const [subtitleMenuOpen, setSubtitleMenuOpen] = useState(false);
+  const [loadingSub, setLoadingSub] = useState(false);
 
   const cdnRedirectUrl = item?.proxyUrl ? `${item.proxyUrl}&inline=1&redirect=1` : null;
   const serverRelayUrl = item?.proxyUrl ? `${item.proxyUrl}&inline=1` : null;
@@ -35,9 +56,17 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
   const activeQuality = item?.streamQualities[selectedHlsIndex] ?? null;
 
   useEffect(() => {
+    return () => {
+      if (subtitle?.url) URL.revokeObjectURL(subtitle.url);
+    };
+  }, [subtitle]);
+
+  useEffect(() => {
     if (!item) return;
     setSelectedHlsIndex(0);
     setStatusMessage("");
+    setSubtitleMenuOpen(false);
+    setSubtitle(null);
     loadedRef.current = false;
 
     if (item.proxyUrl && isBrowserNativeVideo(item.name)) {
@@ -87,7 +116,6 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
           : `Loading HLS ${activeQuality?.label ?? ""}...`;
     setStatusMessage(label);
 
-    // 12-second anti-hang watchdog: automatically switch layer if video stays stalled
     const watchdog = window.setTimeout(() => {
       if (cancelled || loadedRef.current) return;
       if (mode === "cdn" && serverRelayUrl) {
@@ -98,7 +126,7 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
         setMode("hls");
       } else {
         setStatusMessage(
-          "Video is taking too long to buffer in the browser. Use Open in Tab, Copy for VLC, or Download."
+          "Video is taking too long to buffer in the browser. Use Open Tab, VLC, or Download."
         );
       }
     }, 12_000);
@@ -138,7 +166,7 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
           if (!cancelled && data.fatal) {
             if (cdnRedirectUrl && mode === "hls") {
               setStatusMessage(
-                "HLS unavailable for this video. Try Stream, Open in Tab, or VLC."
+                "HLS unavailable for this video. Try CDN Fast, Open Tab, or VLC."
               );
             }
           }
@@ -146,7 +174,7 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
       } else if (cdnRedirectUrl) {
         setMode("cdn");
       } else {
-        setStatusMessage("Browser does not support HLS. Use Open in Tab or Copy for VLC.");
+        setStatusMessage("Browser does not support HLS. Use Open Tab or VLC.");
       }
     }
 
@@ -183,6 +211,46 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
     }
   }
 
+  function applySubtitleText(rawText: string, label: string) {
+    const vtt = convertSrtToVtt(rawText);
+    const blob = new Blob([vtt], { type: "text/vtt;charset=utf-8" });
+    const blobUrl = URL.createObjectURL(blob);
+    setSubtitle({ label, url: blobUrl });
+    setSubtitleMenuOpen(false);
+    setStatusMessage(`Subtitle loaded: ${label}`);
+    window.setTimeout(() => {
+      setStatusMessage((prev) => (prev.startsWith("Subtitle loaded:") ? "" : prev));
+    }, 2500);
+  }
+
+  async function handleLoadFolderSubtitle(subFile: TeraBoxFileItem) {
+    if (!subFile.proxyUrl) return;
+    setLoadingSub(true);
+    try {
+      const res = await fetch(`${subFile.proxyUrl}&inline=1`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const text = await res.text();
+      applySubtitleText(text, subFile.name);
+    } catch {
+      setStatusMessage(`Could not load subtitle ${subFile.name}.`);
+    } finally {
+      setLoadingSub(false);
+    }
+  }
+
+  async function handleLocalSubtitlePick(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      applySubtitleText(text, file.name);
+    } catch {
+      setStatusMessage("Could not read local subtitle file.");
+    } finally {
+      e.target.value = "";
+    }
+  }
+
   function handleNativeVideoError() {
     if (mode === "cdn" && serverRelayUrl) {
       setMode("relay");
@@ -195,7 +263,7 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
       return;
     }
     setStatusMessage(
-      "Could not play this video inline (codec unsupported or session expired). Use Open in Tab, VLC URL, or Download."
+      "Could not play this video inline (codec unsupported or session expired). Use Open Tab, VLC, or Download."
     );
   }
 
@@ -231,7 +299,66 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
               {item.name}
             </h2>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setSubtitleMenuOpen((open) => !open)}
+            aria-expanded={subtitleMenuOpen}
+            aria-label="Subtitle options"
+            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition-colors ${
+              subtitle
+                ? "bg-[var(--accent)] text-[var(--accent-ink)]"
+                : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface-hover)]"
+            }`}
+          >
+            <SubtitleIcon width={16} height={16} />
+            <span className="hidden sm:inline">{subtitle ? "CC On" : "Subtitles"}</span>
+          </button>
         </div>
+
+        {subtitleMenuOpen && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 sm:px-5">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".srt,.vtt,text/vtt"
+              onChange={handleLocalSubtitlePick}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="min-h-[40px] rounded-full bg-[var(--accent)] px-3.5 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
+            >
+              Upload .SRT / .VTT
+            </button>
+
+            {folderSubtitles.map((sub) => (
+              <button
+                key={sub.fsId}
+                type="button"
+                disabled={loadingSub}
+                onClick={() => handleLoadFolderSubtitle(sub)}
+                className="min-h-[40px] max-w-[220px] truncate rounded-full border border-[var(--border-subtle)] bg-[var(--bg-page)] px-3.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+              >
+                {sub.name}
+              </button>
+            ))}
+
+            {subtitle && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSubtitle(null);
+                  setSubtitleMenuOpen(false);
+                }}
+                className="min-h-[40px] rounded-full px-3 text-xs font-medium text-[var(--danger-ink)] hover:bg-[var(--danger-bg)]"
+              >
+                Turn Off CC
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="bg-black">
           <video
@@ -239,6 +366,7 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
             controls
             playsInline
             preload="metadata"
+            crossOrigin="anonymous"
             width={1280}
             height={720}
             onLoadedMetadata={() => {
@@ -253,7 +381,17 @@ export function VideoPlayerModal({ item, onClose }: VideoPlayerModalProps) {
               if (mode !== "hls") handleNativeVideoError();
             }}
             className="aspect-video w-full bg-black"
-          />
+          >
+            {subtitle && (
+              <track
+                key={subtitle.url}
+                kind="subtitles"
+                src={subtitle.url}
+                label={subtitle.label}
+                default
+              />
+            )}
+          </video>
         </div>
 
         <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">

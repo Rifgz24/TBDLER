@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatBytes } from "@/lib/terabox/domains";
 import { buildBatchAria2Script, buildBatchLinkList } from "@/lib/terabox/export";
+import { isPdfFile, isTextPreviewFile } from "@/lib/terabox/subtitle";
 import type {
   FileCategory,
   ResolveShareResult,
@@ -22,10 +23,13 @@ import {
   EyeIcon,
   FileIcon,
   FolderIcon,
+  GridIcon,
   ImageIcon,
+  ListIcon,
   PlayIcon,
   QrIcon,
   SearchIcon,
+  ShareIcon,
   VideoIcon,
 } from "./Icons";
 
@@ -36,27 +40,39 @@ interface FileExplorerProps {
   onNavigateDir: (dirPath: string) => void;
   onPlayVideo: (item: TeraBoxFileItem) => void;
   onPreviewImage: (item: TeraBoxFileItem) => void;
+  onPreviewMedia: (item: TeraBoxFileItem) => void;
   onOpenExport: (item: TeraBoxFileItem) => void;
+  onZipBusyChange?: (busy: boolean) => void;
 }
 
 type CategoryFilter = "all" | FileCategory;
 type SortMode = "name" | "size-desc" | "size-asc";
+type ViewMode = "list" | "grid";
 
-function CategoryGlyph({ category }: { category: FileCategory }) {
+const ZIP_SIZE_WARNING_BYTES = 600 * 1024 * 1024;
+
+function CategoryGlyph({ category, size = 20 }: { category: FileCategory; size?: number }) {
   switch (category) {
     case "folder":
-      return <FolderIcon width={20} height={20} />;
+      return <FolderIcon width={size} height={size} />;
     case "video":
-      return <VideoIcon width={20} height={20} />;
+      return <VideoIcon width={size} height={size} />;
     case "image":
-      return <ImageIcon width={20} height={20} />;
+      return <ImageIcon width={size} height={size} />;
     case "audio":
-      return <AudioIcon width={20} height={20} />;
+      return <AudioIcon width={size} height={size} />;
     case "archive":
-      return <ArchiveIcon width={20} height={20} />;
+      return <ArchiveIcon width={size} height={size} />;
     default:
-      return <FileIcon width={20} height={20} />;
+      return <FileIcon width={size} height={size} />;
   }
+}
+
+function canPreviewAudioOrDoc(item: TeraBoxFileItem): boolean {
+  if (item.isDir || !item.proxyUrl) return false;
+  return (
+    item.category === "audio" || isPdfFile(item.name) || isTextPreviewFile(item.name)
+  );
 }
 
 export function FileExplorer({
@@ -66,15 +82,19 @@ export function FileExplorer({
   onNavigateDir,
   onPlayVideo,
   onPreviewImage,
+  onPreviewMedia,
   onOpenExport,
+  onZipBusyChange,
 }: FileExplorerProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
   const [sortMode, setSortMode] = useState<SortMode>("name");
+  const [viewMode, setViewMode] = useState<ViewMode>("list");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [brokenThumbs, setBrokenThumbs] = useState<Set<string>>(new Set());
   const [batchFeedback, setBatchFeedback] = useState<string>("");
   const [batchError, setBatchError] = useState<string>("");
+  const [sharedCopied, setSharedCopied] = useState(false);
   const [zipProgress, setZipProgress] = useState<ZipProgressState | null>(null);
   const zipAbortRef = useRef<AbortController | null>(null);
 
@@ -82,6 +102,10 @@ export function FileExplorer({
     setSelectedIds(new Set());
     setBatchError("");
   }, [share.dir, share.shortUrl]);
+
+  useEffect(() => {
+    onZipBusyChange?.(zipProgress !== null);
+  }, [zipProgress, onZipBusyChange]);
 
   useEffect(() => {
     return () => {
@@ -100,6 +124,11 @@ export function FileExplorer({
     }
     return crumbs;
   }, [share.dir]);
+
+  const totalFolderBytes = useMemo(
+    () => share.items.reduce((sum, item) => sum + (item.isDir ? 0 : item.size || 0), 0),
+    [share.items]
+  );
 
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = { all: share.items.length };
@@ -139,6 +168,11 @@ export function FileExplorer({
     [share.items, selectedIds]
   );
 
+  const selectedBytes = useMemo(
+    () => selectedItems.reduce((sum, item) => sum + (item.isDir ? 0 : item.size || 0), 0),
+    [selectedItems]
+  );
+
   function toggleItem(fsId: string) {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -160,6 +194,27 @@ export function FileExplorer({
       setSelectedIds(new Set());
     } else {
       setSelectedIds(new Set(selectableItems.map((item) => item.fsId)));
+    }
+  }
+
+  async function handleSharePage() {
+    if (typeof window === "undefined") return;
+    const sharePageUrl = `${window.location.origin}/?url=${encodeURIComponent(share.inputUrl)}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: share.title, url: sharePageUrl });
+        return;
+      }
+    } catch {
+      // user cancelled or share unavailable; fall back to clipboard
+    }
+
+    try {
+      await navigator.clipboard.writeText(sharePageUrl);
+      setSharedCopied(true);
+      window.setTimeout(() => setSharedCopied(false), 2000);
+    } catch {
+      setBatchError("Could not copy share URL.");
     }
   }
 
@@ -236,6 +291,18 @@ export function FileExplorer({
     }
   }
 
+  function openPrimaryAction(item: TeraBoxFileItem) {
+    if (item.isDir) {
+      onNavigateDir(item.path);
+    } else if (item.category === "image") {
+      onPreviewImage(item);
+    } else if (item.category === "video") {
+      onPlayVideo(item);
+    } else if (canPreviewAudioOrDoc(item)) {
+      onPreviewMedia(item);
+    }
+  }
+
   const filterChips: { id: CategoryFilter; label: string }[] = [
     { id: "all", label: "All" },
     { id: "video", label: "Video" },
@@ -254,7 +321,7 @@ export function FileExplorer({
       aria-label="Resolved files"
       className="rounded-[20px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 sm:p-6"
     >
-      <div className="flex flex-col gap-2.5 border-b border-[var(--border-subtle)] pb-4 md:flex-row md:items-end md:justify-between">
+      <div className="flex flex-col gap-3 border-b border-[var(--border-subtle)] pb-4 md:flex-row md:items-end md:justify-between">
         <div className="min-w-0">
           <h2 className="apple-display break-words text-lg font-semibold text-[var(--ink-primary)] sm:text-2xl">
             {share.title}
@@ -284,12 +351,23 @@ export function FileExplorer({
               );
             })}
           </nav>
+          <p className="mt-1.5 text-xs tabular-nums text-[var(--ink-secondary)]">
+            {share.items.length} {share.items.length === 1 ? "item" : "items"}
+            {totalFolderBytes > 0 ? ` · Total ${formatBytes(totalFolderBytes)}` : ""}
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 md:justify-end">
-          <p className="text-xs tabular-nums text-[var(--ink-secondary)]">
-            {share.items.length} {share.items.length === 1 ? "item" : "items"}
-          </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleSharePage}
+            aria-label="Copy shareable link to this page"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-page)] px-3.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)]"
+          >
+            {sharedCopied ? <CheckIcon width={15} height={15} /> : <ShareIcon width={15} height={15} />}
+            <span>{sharedCopied ? "Link Copied" : "Share"}</span>
+          </button>
+
           {hasFolderOrMulti && (
             <button
               type="button"
@@ -336,6 +414,39 @@ export function FileExplorer({
             <option value="size-desc">Largest first</option>
             <option value="size-asc">Smallest first</option>
           </select>
+
+          <div
+            className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-page)] p-0.5"
+            role="group"
+            aria-label="Layout view"
+          >
+            <button
+              type="button"
+              aria-label="List view"
+              aria-pressed={viewMode === "list"}
+              onClick={() => setViewMode("list")}
+              className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg transition-colors ${
+                viewMode === "list"
+                  ? "bg-[var(--ink-primary)] text-[var(--bg-page)]"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              <ListIcon width={16} height={16} />
+            </button>
+            <button
+              type="button"
+              aria-label="Gallery grid view"
+              aria-pressed={viewMode === "grid"}
+              onClick={() => setViewMode("grid")}
+              className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg transition-colors ${
+                viewMode === "grid"
+                  ? "bg-[var(--ink-primary)] text-[var(--bg-page)]"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              <GridIcon width={16} height={16} />
+            </button>
+          </div>
 
           {selectableItems.length > 1 && (
             <button
@@ -393,19 +504,26 @@ export function FileExplorer({
           aria-label="Batch ZIP actions"
           className="mt-3.5 flex flex-col gap-2.5 rounded-xl border border-[var(--accent)] bg-[var(--accent-tint)] p-3 sm:flex-row sm:items-center sm:justify-between"
         >
-          <p className="min-w-0 truncate text-xs font-medium text-[var(--ink-primary)] sm:text-sm">
-            {zipProgress
-              ? zipProgress.phase === "scanning"
-                ? `Scanning folder ${zipProgress.current}/${zipProgress.total}: ${zipProgress.currentFile}`
-                : zipProgress.phase === "downloading"
-                  ? `Packing ${zipProgress.current}/${zipProgress.total}: ${zipProgress.currentFile}`
-                  : `Building ${zipProgress.currentFile}...`
-              : selectedItems.length > 0
-                ? `${selectedItems.length} selected${batchFeedback ? `: ${batchFeedback}` : ""}`
-                : batchFeedback}
-          </p>
+          <div className="min-w-0">
+            <p className="truncate text-xs font-medium tabular-nums text-[var(--ink-primary)] sm:text-sm">
+              {zipProgress
+                ? zipProgress.phase === "scanning"
+                  ? `Scanning folder ${zipProgress.current}/${zipProgress.total}: ${zipProgress.currentFile}`
+                  : zipProgress.phase === "downloading"
+                    ? `Packing ${zipProgress.current}/${zipProgress.total}: ${zipProgress.currentFile}`
+                    : `Building ${zipProgress.currentFile}...`
+                : selectedItems.length > 0
+                  ? `${selectedItems.length} selected${selectedBytes > 0 ? ` (${formatBytes(selectedBytes)})` : ""}${batchFeedback ? ` · ${batchFeedback}` : ""}`
+                  : batchFeedback}
+            </p>
+            {!zipProgress && selectedBytes > ZIP_SIZE_WARNING_BYTES && (
+              <p className="mt-0.5 text-xs text-[var(--danger-ink)]">
+                Over 600 MB browser ZIP limit. Use Aria2 for large archives.
+              </p>
+            )}
+          </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             {zipProgress ? (
               <button
                 type="button"
@@ -489,11 +607,140 @@ export function FileExplorer({
               Reset Filters
             </button>
           </div>
+        ) : viewMode === "grid" ? (
+          <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+            {filteredItems.map((item) => {
+              const checked = selectedIds.has(item.fsId);
+              const downloadHref = item.proxyUrl ? `${item.proxyUrl}&redirect=1` : null;
+              const isMediaDoc = canPreviewAudioOrDoc(item);
+              const thumbSrc =
+                item.thumbnail && !brokenThumbs.has(item.fsId)
+                  ? item.thumbnail
+                  : item.category === "image" && item.proxyUrl
+                    ? `${item.proxyUrl}&inline=1`
+                    : null;
+
+              return (
+                <li
+                  key={`${item.fsId}-${item.path}`}
+                  className="flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-page)]"
+                >
+                  <div className="relative aspect-square w-full bg-[var(--bg-surface)]">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleItem(item.fsId)}
+                      aria-label={`Select ${item.name}`}
+                      className="absolute left-2.5 top-2.5 z-10 h-5 w-5 rounded accent-[var(--accent)]"
+                    />
+
+                    <button
+                      type="button"
+                      onClick={() => openPrimaryAction(item)}
+                      disabled={
+                        !item.isDir &&
+                        item.category !== "image" &&
+                        item.category !== "video" &&
+                        !isMediaDoc
+                      }
+                      aria-label={
+                        item.isDir
+                          ? `Open folder ${item.name}`
+                          : `Open preview for ${item.name}`
+                      }
+                      className="flex h-full w-full items-center justify-center overflow-hidden text-[var(--ink-secondary)]"
+                    >
+                      {thumbSrc ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={thumbSrc}
+                          alt={item.name}
+                          width={320}
+                          height={320}
+                          loading="lazy"
+                          onError={() =>
+                            setBrokenThumbs((prev) => new Set(prev).add(item.fsId))
+                          }
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <CategoryGlyph category={item.category} size={32} />
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-1 flex-col justify-between gap-2 p-3">
+                    <div className="min-w-0">
+                      <p className="line-clamp-2 break-words text-xs font-medium text-[var(--ink-primary)] sm:text-sm">
+                        {item.name}
+                      </p>
+                      <p className="mt-0.5 text-[11px] tabular-nums text-[var(--ink-secondary)]">
+                        {item.isDir ? "Folder" : formatBytes(item.size)}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-1.5">
+                      {item.isDir ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={zipProgress !== null}
+                            onClick={() => startZipDownload([item], item.name)}
+                            aria-label={`Download folder ${item.name} as ZIP`}
+                            className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface-hover)]"
+                          >
+                            <ArchiveIcon width={15} height={15} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onNavigateDir(item.path)}
+                            aria-label={`Open folder ${item.name}`}
+                            className="inline-flex min-h-[40px] items-center rounded-full bg-[var(--accent)] px-3 text-xs font-medium text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
+                          >
+                            Open
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          {downloadHref && (
+                            <a
+                              href={downloadHref}
+                              title={`Download ${item.name}`}
+                              aria-label={`Download ${item.name}`}
+                              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
+                            >
+                              <DownloadIcon width={15} height={15} />
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onOpenExport(item)}
+                            title="QR code and export"
+                            aria-label={`QR code and export for ${item.name}`}
+                            className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface-hover)]"
+                          >
+                            <QrIcon width={15} height={15} />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
         ) : (
           <ul className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-page)]">
             {filteredItems.map((item) => {
               const checked = selectedIds.has(item.fsId);
               const downloadHref = item.proxyUrl ? `${item.proxyUrl}&redirect=1` : null;
+              const isMediaDoc = canPreviewAudioOrDoc(item);
+              const clickableTitle =
+                item.isDir ||
+                item.category === "image" ||
+                item.category === "video" ||
+                isMediaDoc;
+
               return (
                 <li
                   key={`${item.fsId}-${item.path}`}
@@ -528,27 +775,15 @@ export function FileExplorer({
                     </div>
 
                     <div className="min-w-0 flex-1">
-                      {item.isDir ? (
+                      {clickableTitle ? (
                         <button
                           type="button"
-                          onClick={() => onNavigateDir(item.path)}
-                          className="line-clamp-2 break-words text-left text-sm font-semibold text-[var(--accent)] hover:underline"
-                        >
-                          {item.name}
-                        </button>
-                      ) : item.category === "image" ? (
-                        <button
-                          type="button"
-                          onClick={() => onPreviewImage(item)}
-                          className="line-clamp-2 break-words text-left text-sm font-medium text-[var(--ink-primary)] hover:text-[var(--accent)] hover:underline"
-                        >
-                          {item.name}
-                        </button>
-                      ) : item.category === "video" ? (
-                        <button
-                          type="button"
-                          onClick={() => onPlayVideo(item)}
-                          className="line-clamp-2 break-words text-left text-sm font-medium text-[var(--ink-primary)] hover:text-[var(--accent)] hover:underline"
+                          onClick={() => openPrimaryAction(item)}
+                          className={`line-clamp-2 break-words text-left text-sm hover:underline ${
+                            item.isDir
+                              ? "font-semibold text-[var(--accent)]"
+                              : "font-medium text-[var(--ink-primary)] hover:text-[var(--accent)]"
+                          }`}
                         >
                           {item.name}
                         </button>
@@ -613,6 +848,24 @@ export function FileExplorer({
                           >
                             <PlayIcon width={15} height={15} />
                             <span className="hidden md:inline">Play</span>
+                          </button>
+                        )}
+                        {isMediaDoc && (
+                          <button
+                            type="button"
+                            onClick={() => onPreviewMedia(item)}
+                            title={item.category === "audio" ? "Play audio" : "Read file"}
+                            aria-label={`Preview ${item.name}`}
+                            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)] md:px-3.5"
+                          >
+                            {item.category === "audio" ? (
+                              <PlayIcon width={15} height={15} />
+                            ) : (
+                              <EyeIcon width={16} height={16} />
+                            )}
+                            <span className="hidden md:inline">
+                              {item.category === "audio" ? "Listen" : "Read"}
+                            </span>
                           </button>
                         )}
                         {downloadHref && (

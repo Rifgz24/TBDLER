@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TERABOX_SHARE_DOMAINS } from "@/lib/terabox/domains";
+import { isSubtitleFile } from "@/lib/terabox/subtitle";
 import type {
   BatchResolveEntry,
   ResolveShareResult,
@@ -18,6 +19,7 @@ import {
   SunIcon,
 } from "./Icons";
 import { ImagePreviewModal } from "./ImagePreviewModal";
+import { MediaPreviewModal } from "./MediaPreviewModal";
 import { TurnstileWidget } from "./TurnstileWidget";
 import { VideoPlayerModal } from "./VideoPlayerModal";
 
@@ -33,12 +35,21 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
 }
 
+interface SavedSessionState {
+  inputMode: "single" | "batch";
+  rawInput: string;
+  batchEntries: BatchResolveEntry[];
+  activeEntryIndex: number;
+}
+
 const HISTORY_STORAGE_KEY = "tbdler-history-v1";
+const SESSION_STORAGE_KEY = "tbdler-session-v1";
 const THEME_STORAGE_KEY = "tbdler-theme";
 const MAX_HISTORY_ITEMS = 30;
 
 export function DownloaderWorkspace() {
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  const initHandledRef = useRef(false);
   const turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? "";
 
   const [theme, setTheme] = useState<"light" | "dark">("light");
@@ -52,6 +63,7 @@ export function DownloaderWorkspace() {
 
   const [loading, setLoading] = useState(false);
   const [loadingFolder, setLoadingFolder] = useState(false);
+  const [zipBusy, setZipBusy] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [invalidUrls, setInvalidUrls] = useState<string[]>([]);
   const [batchEntries, setBatchEntries] = useState<BatchResolveEntry[]>([]);
@@ -61,59 +73,10 @@ export function DownloaderWorkspace() {
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [playingItem, setPlayingItem] = useState<TeraBoxFileItem | null>(null);
   const [previewImageIndex, setPreviewImageIndex] = useState<number | null>(null);
+  const [previewMediaItem, setPreviewMediaItem] = useState<TeraBoxFileItem | null>(null);
   const [exportItem, setExportItem] = useState<TeraBoxFileItem | null>(null);
   const [health, setHealth] = useState<HealthPayload | null>(null);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-
-  useEffect(() => {
-    const current = document.documentElement.getAttribute("data-theme");
-    if (current === "dark" || current === "light") {
-      setTheme(current);
-    }
-
-    try {
-      const saved = localStorage.getItem(HISTORY_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved) as HistoryItem[];
-        if (Array.isArray(parsed)) setHistory(parsed);
-      }
-    } catch {
-      // ignore corrupted storage
-    }
-
-    fetch("/api/health")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: HealthPayload | null) => {
-        if (data) setHealth(data);
-      })
-      .catch(() => {
-        // non-blocking
-      });
-
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").catch(() => {
-        // ignore in unsupported contexts
-      });
-    }
-
-    const onBeforeInstall = (e: Event) => {
-      e.preventDefault();
-      setInstallPrompt(e as BeforeInstallPromptEvent);
-    };
-    window.addEventListener("beforeinstallprompt", onBeforeInstall);
-    return () => window.removeEventListener("beforeinstallprompt", onBeforeInstall);
-  }, []);
-
-  function toggleTheme() {
-    const next = theme === "dark" ? "light" : "dark";
-    setTheme(next);
-    document.documentElement.setAttribute("data-theme", next);
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, next);
-    } catch {
-      // ignore
-    }
-  }
 
   const persistHistory = useCallback((entries: BatchResolveEntry[]) => {
     const successes = entries.filter((e): e is BatchResolveEntry & { data: ResolveShareResult } =>
@@ -144,60 +107,185 @@ export function DownloaderWorkspace() {
     });
   }, []);
 
-  async function resolveLinks(overrideInput?: string) {
-    const payloadInput = (overrideInput ?? rawInput).trim();
-    if (!payloadInput) {
-      setErrorBanner("Paste at least one TeraBox share link before fetching.");
-      inputRef.current?.focus();
-      return;
-    }
-
-    if (turnstileSiteKey && !turnstileToken) {
-      setErrorBanner("Complete the Cloudflare verification check first.");
-      return;
-    }
-
-    setLoading(true);
-    setErrorBanner(null);
-    setInvalidUrls([]);
-
-    try {
-      const res = await fetch("/api/resolve", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          urls: payloadInput,
-          pwd: passcode.trim() || undefined,
-          turnstileToken: turnstileToken || undefined,
-        }),
-      });
-
-      const data = (await res.json()) as {
-        results?: BatchResolveEntry[];
-        invalidUrls?: string[];
-        error?: { code: string; message: string };
-      };
-
-      if (!res.ok) {
-        setErrorBanner(data.error?.message || "Failed to resolve the TeraBox link.");
-        setInvalidUrls(data.invalidUrls ?? []);
+  const resolveLinks = useCallback(
+    async (overrideInput?: string, overridePwd?: string) => {
+      const payloadInput = (overrideInput ?? rawInput).trim();
+      const effectivePwd = (overridePwd ?? passcode).trim();
+      if (!payloadInput) {
+        setErrorBanner("Paste at least one TeraBox share link before fetching.");
+        inputRef.current?.focus();
         return;
       }
 
-      const entries = data.results ?? [];
-      setBatchEntries(entries);
-      setInvalidUrls(data.invalidUrls ?? []);
-
-      const firstOk = entries.findIndex((e) => e.ok);
-      setActiveEntryIndex(firstOk >= 0 ? firstOk : 0);
-      persistHistory(entries);
-    } catch {
-      setErrorBanner("Network error while contacting the server. Try again.");
-    } finally {
-      setLoading(false);
-      if (turnstileSiteKey) {
-        setTurnstileReset((n) => n + 1);
+      if (turnstileSiteKey && !turnstileToken) {
+        setErrorBanner("Complete the Cloudflare verification check first.");
+        return;
       }
+
+      setLoading(true);
+      setErrorBanner(null);
+      setInvalidUrls([]);
+
+      try {
+        const res = await fetch("/api/resolve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            urls: payloadInput,
+            pwd: effectivePwd || undefined,
+            turnstileToken: turnstileToken || undefined,
+          }),
+        });
+
+        const data = (await res.json()) as {
+          results?: BatchResolveEntry[];
+          invalidUrls?: string[];
+          error?: { code: string; message: string };
+        };
+
+        if (!res.ok) {
+          setErrorBanner(data.error?.message || "Failed to resolve the TeraBox link.");
+          setInvalidUrls(data.invalidUrls ?? []);
+          return;
+        }
+
+        const entries = data.results ?? [];
+        setBatchEntries(entries);
+        setInvalidUrls(data.invalidUrls ?? []);
+
+        const firstOk = entries.findIndex((e) => e.ok);
+        setActiveEntryIndex(firstOk >= 0 ? firstOk : 0);
+        persistHistory(entries);
+      } catch {
+        setErrorBanner("Network error while contacting the server. Try again.");
+      } finally {
+        setLoading(false);
+        if (turnstileSiteKey) {
+          setTurnstileReset((n) => n + 1);
+        }
+      }
+    },
+    [rawInput, passcode, turnstileSiteKey, turnstileToken, persistHistory]
+  );
+
+  // Confirm before refresh/close when links, results, or ZIP work are active
+  useEffect(() => {
+    const hasActiveWork =
+      rawInput.trim().length > 0 || batchEntries.length > 0 || loading || zipBusy;
+    if (!hasActiveWork) return;
+
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [rawInput, batchEntries.length, loading, zipBusy]);
+
+  // Persist active workspace in sessionStorage so accidental/background reloads recover
+  useEffect(() => {
+    if (!initHandledRef.current) return;
+    try {
+      if (!rawInput.trim() && batchEntries.length === 0) {
+        sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      } else {
+        const payload: SavedSessionState = {
+          inputMode,
+          rawInput,
+          batchEntries,
+          activeEntryIndex,
+        };
+        sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
+      }
+    } catch {
+      // ignore storage limits
+    }
+  }, [inputMode, rawInput, batchEntries, activeEntryIndex]);
+
+  useEffect(() => {
+    const current = document.documentElement.getAttribute("data-theme");
+    if (current === "dark" || current === "light") {
+      setTheme(current);
+    }
+
+    try {
+      const saved = localStorage.getItem(HISTORY_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as HistoryItem[];
+        if (Array.isArray(parsed)) setHistory(parsed);
+      }
+    } catch {
+      // ignore corrupted storage
+    }
+
+    if (!initHandledRef.current) {
+      initHandledRef.current = true;
+      const params = new URLSearchParams(window.location.search);
+      const sharedUrl = params.get("url")?.trim();
+      const sharedPwd = params.get("pwd")?.trim() ?? "";
+
+      if (sharedUrl) {
+        setInputMode(sharedUrl.includes("\n") ? "batch" : "single");
+        setRawInput(sharedUrl);
+        if (sharedPwd) {
+          setPasscode(sharedPwd);
+          setShowPasscode(true);
+        }
+        if (!turnstileSiteKey) {
+          void resolveLinks(sharedUrl, sharedPwd);
+        }
+      } else {
+        try {
+          const savedSession = sessionStorage.getItem(SESSION_STORAGE_KEY);
+          if (savedSession) {
+            const parsed = JSON.parse(savedSession) as SavedSessionState;
+            if (parsed.inputMode === "single" || parsed.inputMode === "batch") {
+              setInputMode(parsed.inputMode);
+            }
+            if (typeof parsed.rawInput === "string") setRawInput(parsed.rawInput);
+            if (Array.isArray(parsed.batchEntries)) setBatchEntries(parsed.batchEntries);
+            if (typeof parsed.activeEntryIndex === "number") {
+              setActiveEntryIndex(parsed.activeEntryIndex);
+            }
+          }
+        } catch {
+          // ignore corrupted session
+        }
+      }
+    }
+
+    fetch("/api/health")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: HealthPayload | null) => {
+        if (data) setHealth(data);
+      })
+      .catch(() => {
+        // non-blocking
+      });
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {
+        // ignore in unsupported contexts
+      });
+    }
+
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener("beforeinstallprompt", onBeforeInstall);
+    return () => window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+  }, [resolveLinks, turnstileSiteKey]);
+
+  function toggleTheme() {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    document.documentElement.setAttribute("data-theme", next);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch {
+      // ignore
     }
   }
 
@@ -283,9 +371,26 @@ export function DownloaderWorkspace() {
     }
   }
 
+  function handleResetWorkspace() {
+    setRawInput("");
+    setBatchEntries([]);
+    setErrorBanner(null);
+    setInvalidUrls([]);
+    try {
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      if (window.location.search) {
+        window.history.replaceState({}, "", window.location.pathname);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   const activeEntry = batchEntries[activeEntryIndex] ?? null;
   const activeImages =
     activeEntry?.data?.items.filter((item) => !item.isDir && item.category === "image") ?? [];
+  const activeSubtitles =
+    activeEntry?.data?.items.filter((item) => !item.isDir && isSubtitleFile(item.name)) ?? [];
 
   function handlePreviewImage(item: TeraBoxFileItem) {
     const idx = activeImages.findIndex((img) => img.fsId === item.fsId && img.path === item.path);
@@ -298,10 +403,7 @@ export function DownloaderWorkspace() {
         <div className="mx-auto flex h-14 max-w-5xl items-center justify-between gap-3 px-4 sm:px-6">
           <a
             href="#main-workspace"
-            onClick={() => {
-              setBatchEntries([]);
-              setErrorBanner(null);
-            }}
+            onClick={handleResetWorkspace}
             className="apple-display inline-flex min-h-[44px] items-center text-base font-semibold tracking-tight text-[var(--ink-primary)]"
           >
             TBDLER
@@ -353,13 +455,13 @@ export function DownloaderWorkspace() {
             TeraBox links, ready to download or stream.
           </h1>
           <p className="mx-auto mt-3.5 max-w-xl text-base leading-relaxed text-[var(--ink-secondary)]">
-            Paste one link or a batch of links to inspect folders, watch HLS videos in the browser, or export direct URLs to IDM, Aria2, and VLC.
+            Paste one link or a batch of links to browse folders, preview media in the browser, download entire folders as ZIP, or export to IDM, Aria2, and VLC.
           </p>
 
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              resolveLinks();
+              void resolveLinks();
             }}
             className="mt-8 rounded-[20px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-left sm:p-6"
           >
@@ -569,7 +671,9 @@ export function DownloaderWorkspace() {
                 onNavigateDir={handleNavigateDir}
                 onPlayVideo={setPlayingItem}
                 onPreviewImage={handlePreviewImage}
+                onPreviewMedia={setPreviewMediaItem}
                 onOpenExport={setExportItem}
+                onZipBusyChange={setZipBusy}
               />
             ) : activeEntry?.error ? (
               <section
@@ -628,12 +732,21 @@ export function DownloaderWorkspace() {
         </div>
       </footer>
 
-      <VideoPlayerModal item={playingItem} onClose={() => setPlayingItem(null)} />
+      <VideoPlayerModal
+        item={playingItem}
+        folderSubtitles={activeSubtitles}
+        onClose={() => setPlayingItem(null)}
+      />
       <ImagePreviewModal
         images={activeImages}
         activeIndex={previewImageIndex}
         onChangeIndex={setPreviewImageIndex}
         onClose={() => setPreviewImageIndex(null)}
+        onOpenExport={setExportItem}
+      />
+      <MediaPreviewModal
+        item={previewMediaItem}
+        onClose={() => setPreviewMediaItem(null)}
         onOpenExport={setExportItem}
       />
       <ExportModal item={exportItem} onClose={() => setExportItem(null)} />
@@ -644,7 +757,7 @@ export function DownloaderWorkspace() {
         onSelect={(url) => {
           setInputMode("single");
           setRawInput(url);
-          resolveLinks(url);
+          void resolveLinks(url);
         }}
         onRemove={removeHistoryItem}
         onClearAll={clearHistory}
